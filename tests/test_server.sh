@@ -2,7 +2,9 @@
 # End-to-end test of yale_server.py in dry-run mode (no Bluetooth, no lock).
 #
 # Creates its own scratch directory, so a fresh clone needs nothing but
-# requirements.txt installed (see README "Setup").
+# requirements.txt installed (see README "Setup").  Needs bash + curl; on
+# Windows run the pytest twin instead (same 17 checks, any OS):
+#     python -m pytest tests/test_server_process.py -q
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

@@ -32,16 +32,30 @@ python3 -m venv .venv
 export PYTHONDONTWRITEBYTECODE=1     # keeps __pycache__ out of the workspace
 ```
 
+On Windows the same steps in PowerShell (for the rest of this file, substitute
+`.\\.venv\\Scripts\\python` for `./.venv/bin/python` and `$env:NAME = "value"`
+for `export NAME=value`):
+
+```powershell
+python -m venv .venv
+.\\.venv\\Scripts\\python -m pip install -r requirements-dev.txt
+$env:PYTHONDONTWRITEBYTECODE = "1"  # keeps __pycache__ out of the workspace
+```
+
 ## Tests
 
 Everything runs headless — no Bluetooth radio and no lock needed. The scanner
 and BLE client are faked.
 
 ```bash
-./.venv/bin/python -m pytest tests/ -q      # unit + HTTP tests
-./tests/test_server.sh                      # server integration, dry-run
+./.venv/bin/python -m pytest tests/ -q      # unit + HTTP tests, plus yale_server.py run as a real process
+./tests/test_server.sh                      # the same 17 server checks as a bash + curl script (macOS/Linux)
 ./.venv/bin/python tests/make_sample_btsnoop.py   # HCI parser end-to-end
 ```
+
+`tests/test_server.sh` needs bash and curl, so it does not run on Windows; its
+pytest twin `tests/test_server_process.py` is part of `pytest tests/ -q` and can
+be run on its own with `python -m pytest tests/test_server_process.py -q`.
 
 If you touch the protocol layer, run the cross-check tools too:
 
@@ -52,7 +66,7 @@ If you touch the protocol layer, run the cross-check tools too:
 ## Lint
 
 ```bash
-./.venv/bin/ruff check .
+./.venv/bin/ruff check .          # Windows: .\.venv\Scripts\ruff check .
 ```
 
 `ruff` comes from `requirements-dev.txt` (or `pip install -e ".[dev]"`). If the

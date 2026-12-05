@@ -37,7 +37,9 @@ def server(tmp_path_factory):
         "YALELINK_TOKEN": "test-token-123",
         "YALELINK_BIND": "127.0.0.1",
         "YALELINK_DRY_RUN": "1",
-        "YALELINK_RATE_LIMIT": "0.2",
+        # Generous unlock rate limit: two loopback requests must fit inside one
+        # window even on a slow CI runner (see test_guest_link_survives_...).
+        "YALELINK_RATE_LIMIT": "1.0",
     }
     old = {k: os.environ.get(k) for k in env}
     os.environ.update(env)
@@ -174,19 +176,21 @@ def test_guest_link_survives_a_rate_limited_attempt(server):
     door had to call for a new one.  The link is now spent only by a
     successful unlock.
     """
-    # Fixture sets YALELINK_RATE_LIMIT=0.2 s.
+    # Fixture sets YALELINK_RATE_LIMIT=1 s.
     _status, body = _post(f"{server}/guest", "token=test-token-123&ttl=5&label=retry")
     link = body.split("href='", 1)[1].split("'", 1)[0]
 
-    # Spend the rate window with an admin unlock, so the guest is limited.
+    # Start from a fresh rate window (an earlier test may have unlocked moments
+    # ago), then spend it with an admin unlock so the guest is limited.
+    time.sleep(1.1)
     admin = _post(f"{server}/unlock", "token=test-token-123")
-    assert admin[0] in (200, 429)  # may itself be limited by an earlier test
+    assert admin[0] == 200
     status, body = _get(link)
     assert status == 429, body
     assert "rate limited" in body
 
     # After the window the SAME link works …
-    time.sleep(0.3)
+    time.sleep(1.1)
     status, body = _get(link)
     assert status == 200, body
     assert "Door unlocked" in body

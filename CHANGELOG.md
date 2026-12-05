@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Windows support.** `tests/test_server_process.py` repeats the 17 checks of
+  `tests/test_server.sh` (bash + curl) as a pytest module that starts
+  `yale_server.py` as a real process on any OS, plus two start-up refusal
+  checks. CI now runs the test suite, the hygiene check, the HCI parser and
+  the server test on `windows-latest` as well. Windows setup and notes are in
+  `README.md`, PowerShell equivalents of the development commands in
+  `CONTRIBUTING.md`, `.gitattributes` keeps checkouts LF (so `*.sh` stays
+  runnable under Git Bash/WSL), and `pyproject.toml` declares the
+  `Operating System :: Microsoft :: Windows` classifier.
 - `tools/check_repo_hygiene.py` — CI guard that fails if a real lock/phone MAC,
   a machine-specific path, an `SKr`-shaped blob, a `DIAG` dump or a private key
   reaches a tracked file.
@@ -21,6 +30,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The code no longer assumes macOS. `yalelink/localaddr.py` runs the
+  `system_profiler` lookup only on macOS (on Windows and Linux it used to
+  spawn a binary that does not exist) and applies `chmod 0600` only on POSIX
+  systems, instead of reporting "mode 0600" on Windows where no such mode
+  was set. CLI messages say "this machine" instead of "this Mac", and
+  `tools/check_repo_hygiene.py` also detects Windows home paths
+  (`C:\Users\<name>`).
 - Minimum supported Python is now 3.10 (3.9 reached end-of-life in October
   2025). CI tests 3.10 and 3.13.
 - The web UI carries the admin token in a hidden form field, so the **Unlock
@@ -39,6 +55,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- On Windows, a rejected oversized request body (413) could reach the client
+  as an aborted connection (`WinError 10053`) instead of the 413: the server
+  closed while the unread body was still in flight. It now half-closes and
+  discards what is still arriving for up to 1 s before closing (nothing read
+  is kept), so the status line arrives on every platform.
 - Reflected XSS in the guest-unlock and guest-link pages: every interpolated
   value is HTML-escaped and the `Host` header is validated before it is echoed
   into a link.

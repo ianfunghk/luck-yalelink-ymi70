@@ -140,10 +140,10 @@ Source        : /Users/you/.config/yalelink/phone_address
 Lock knows 3 phone slot(s) (lock BD C0FFEE123456):
   slot 01  BE:EF:00:AA:BB:CC
   slot 02  BE:EF:00:AA:BB:CC
-  slot 03  0B:AD:CA:FE:12:34  <-- this Mac
+  slot 03  0B:AD:CA:FE:12:34  <-- this machine
 ```
 
-如果見到 `This Mac (...) is NOT among them`，即係註冊冇成功寫入門鎖，要重新 `register-secure`（需要再長按註冊掣）。呢個指令係唯一可信嘅驗證方法。
+如果見到 `This machine (...) is NOT among them`，即係註冊冇成功寫入門鎖，要重新 `register-secure`（需要再長按註冊掣）。呢個指令係唯一可信嘅驗證方法。
 
 ## 步驟 5：俾賓客遠端解鎖（server）
 

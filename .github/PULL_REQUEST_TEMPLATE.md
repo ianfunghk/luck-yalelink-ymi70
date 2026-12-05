@@ -8,7 +8,7 @@
 <!-- Unit tests added? Hardware? Which dialect? -->
 
 - [ ] `python -m pytest tests/ -q`
-- [ ] `./tests/test_server.sh` (if the server changed)
+- [ ] `./tests/test_server.sh`, or `python -m pytest tests/test_server_process.py -q` on Windows (if the server changed)
 - [ ] `python tools/check_repo_hygiene.py`
 
 ## Privacy checklist

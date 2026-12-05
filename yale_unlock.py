@@ -71,8 +71,7 @@ def load_key(path: Path) -> str:
 def save_key(path: Path, key: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(p.normalize_product_info(key) + "\n")
-    os.chmod(path, 0o600)
-    print(f"Saved product key to {path} (mode 0600). Do NOT commit this file.")
+    print(f"Saved product key to {path} ({localaddr.protect(path)}). Do NOT commit this file.")
 
 
 def load_skr(path: Path) -> bytes:
@@ -92,8 +91,7 @@ def load_skr(path: Path) -> bytes:
 def save_skr(path: Path, skr: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(skr.hex().upper() + "\n")
-    os.chmod(path, 0o600)
-    print(f"Saved SKr to {path} (mode 0600). Do NOT commit this file.")
+    print(f"Saved SKr to {path} ({localaddr.protect(path)}). Do NOT commit this file.")
 
 
 # --------------------------------------------------------------------------- commands
@@ -348,7 +346,7 @@ def _open_frame_log(path: str) -> None:
 
 
 async def cmd_register_secure(args: argparse.Namespace) -> int:
-    """Register this Mac as a new phone on a BLE_Main lock (lock must be in REGISTRATION mode).
+    """Register this machine as a new phone on a BLE_Main lock (lock must be in REGISTRATION mode).
 
     Generates a fresh Curve25519 key pair, runs the ECDH + legacy 0x72/0x70/0x73
     handshake, and stores the resulting long-term key (SKr = SKc) for future
@@ -372,8 +370,8 @@ async def cmd_register_secure(args: argparse.Namespace) -> int:
         return 2
     except asyncio.TimeoutError:
         print(
-            "ERROR: the lock was found (it is advertising) but macOS never completed the Bluetooth\n"
-            "       connection within the timeout. Usually the lock stopped advertising between the\n"
+            "ERROR: the lock was found (it is advertising) but the Bluetooth stack never completed\n"
+            "       the connection within the timeout. Usually the lock stopped advertising between the\n"
             "       scan and the connect (registration window closed) or the signal is too weak (-85 or\n"
             "       worse). Wake the keypad, hold the registration button again, and retry right away.",
             file=sys.stderr,
@@ -402,13 +400,14 @@ async def cmd_register_secure(args: argparse.Namespace) -> int:
         )
     save_skr(Path(args.skr_file), skr)
     # The lock's credential slot is keyed on the address inside the pre-auth
-    # frame, so freeze it now: a later `system_profiler` failure would otherwise
-    # hand normal mode a different (random) address and the SKr would not fit.
+    # frame, so freeze it now: a later `system_profiler` failure (or a platform
+    # without it) would otherwise hand normal mode a different (random) address
+    # and the SKr would not fit.
     addr_file = localaddr.remember(client.controller_address)
     print(f"Phone address used for this slot: {localaddr.format_address(client.controller_address)}")
-    print(f"Saved it to {addr_file} (mode 0600) — normal mode must present the same one.")
+    print(f"Saved it to {addr_file} ({localaddr.protect(addr_file)}) — normal mode must present the same one.")
     print("\nNow verify the lock actually stored it (the only trustworthy check):")
-    print("  ./.venv/bin/python yale_unlock.py phones --dialect secure")
+    print("  python yale_unlock.py phones --dialect secure")
     return 0
 
 
@@ -431,11 +430,11 @@ async def _cmd_phones_inner(client: YaleSecureClient) -> int:
     print(f"Lock knows {len(entries)} phone slot(s) (lock BD {client.lock_bd_address}):")
     ours = client.controller_address
     for slot, addr in entries:
-        mark = "  <-- this Mac" if addr == ours else ""
+        mark = "  <-- this machine" if addr == ours else ""
         print(f"  slot {slot}  {localaddr.format_address(addr)}{mark}")
     if not any(addr == ours for _slot, addr in entries):
         print(
-            f"\nThis Mac ({localaddr.format_address(ours)}) is NOT among them, so the lock "
+            f"\nThis machine ({localaddr.format_address(ours)}) is NOT among them, so the lock "
             "does not have our key. Register again with the lock in REGISTRATION mode.",
             file=sys.stderr,
         )
@@ -448,7 +447,7 @@ async def cmd_phone_address(args: argparse.Namespace) -> int:
     if args.address:
         saved = localaddr.remember(args.address)
         print(f"Phone address set to {localaddr.format_address(localaddr.controller_address())}")
-        print(f"Saved to {saved} (mode 0600).")
+        print(f"Saved to {saved} ({localaddr.protect(saved)}).")
         print("If the lock was registered with a different address, run register-secure again.")
         return 0
     current = controller_address()
@@ -578,7 +577,7 @@ async def _lock_cmd(args: argparse.Namespace, *, unlock: bool) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("-v", "--verbose", action="store_true", help="log every frame and scan decision (bleak stays at WARNING)")
-    parser.add_argument("--ble-debug", action="store_true", help="also log bleak/CoreBluetooth internals (very noisy; needs -v)")
+    parser.add_argument("--ble-debug", action="store_true", help="also log bleak's Bluetooth backend internals (very noisy; needs -v)")
     parser.add_argument(
         "--diag-secrets",
         action="store_true",
@@ -644,7 +643,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser(
         "register-secure",
-        help="BLE_Main: register this Mac as a phone (lock must be in REGISTRATION mode); saves SKr",
+        help="BLE_Main: register this machine as a phone (lock must be in REGISTRATION mode); saves SKr",
     )
     common(sp)
     sp.add_argument(
@@ -671,7 +670,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser(
         "phone-address",
-        help="show or set the address this Mac presents to the lock (must match the one used at registration)",
+        help="show or set the address this machine presents to the lock (must match the one used at registration)",
     )
     sp.add_argument("address", nargs="?", help="12 hex chars or AA:BB:CC:DD:EE:FF; omit to show the current value")
     sp.set_defaults(func=cmd_phone_address)
@@ -695,7 +694,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         format="%(levelname)s %(name)s: %(message)s",
     )
     if args.verbose and not getattr(args, "ble_debug", False):
-        # bleak's CoreBluetooth backend logs one DEBUG line per advertisement.
+        # bleak's backend (CoreBluetooth, WinRT, BlueZ) logs one DEBUG line per advertisement.
         # At 40+ devices × several adverts/second that is several hundred lines
         # per scan, which scrolls our own INFO lines ("Lock not found yet",
         # "Connect attempt failed", …) off the terminal before anyone reads

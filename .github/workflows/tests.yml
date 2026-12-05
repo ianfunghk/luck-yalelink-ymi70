@@ -13,11 +13,14 @@ permissions:
 
 jobs:
   pytest:
-    runs-on: ubuntu-latest
+    # No Bluetooth hardware required: the suite fakes the scanner/BLE client,
+    # so the same tests run on Linux and on Windows (bleak's WinRT backend).
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, windows-latest]
         python-version: ["3.10", "3.13"]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -26,12 +29,16 @@ jobs:
           cache: pip
       - run: python -m pip install --upgrade pip
       - run: python -m pip install -r requirements-dev.txt
-      # No Bluetooth hardware required: the suite fakes the scanner/BLE client.
       - name: Unit + HTTP tests
         run: python -m pytest tests/ -q
 
   hygiene:
-    runs-on: ubuntu-latest
+    # The guard must also catch Windows home paths, so it runs there as well.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -55,7 +62,11 @@ jobs:
       - run: ruff check .
 
   hci-parser:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -68,7 +79,11 @@ jobs:
       - run: python tests/make_sample_btsnoop.py
 
   server:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -76,6 +91,8 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: python -m pip install --upgrade pip
-      - run: python -m pip install -r requirements.txt
+      - run: python -m pip install -r requirements-dev.txt
       # Dry-run only (YALELINK_DRY_RUN=1): no lock, no radio, ephemeral temp dir.
-      - run: PYTHON=python ./tests/test_server.sh
+      # Starts yale_server.py as a real process and runs the 17 checks of
+      # tests/test_server.sh (bash + curl, so it cannot run on the Windows runner).
+      - run: python -m pytest tests/test_server_process.py -q

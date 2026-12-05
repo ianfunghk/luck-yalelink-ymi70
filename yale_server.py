@@ -2,8 +2,8 @@
 """Remote unlock server: exposes the lock over HTTPS/Tailscale with token auth.
 
 Design:
-    * stdlib http.server (no extra deps), runs in the background on the Mac
-      that stays within Bluetooth range of the lock.
+    * stdlib http.server (no extra deps), runs in the background on the machine
+      (macOS, Windows or Linux) that stays within Bluetooth range of the lock.
     * Two ways to unlock:
         1. Permanent admin token  -> POST /unlock            (for your own phone/shortcuts)
         2. One-time guest links   -> GET  /g/<one-time-code> (expires after N minutes)
@@ -43,6 +43,7 @@ import logging
 import os
 import re
 import secrets
+import socket
 import sys
 import threading
 import time
@@ -80,6 +81,10 @@ GUEST_TTL_S = int(os.environ.get("YALELINK_GUEST_TTL", str(15 * 60)))
 
 # A browser form post is a few hundred bytes; anything larger is not ours.
 MAX_BODY_BYTES = 64 * 1024
+
+# Upper bound (seconds) on draining a rejected, unread request body before the
+# socket is closed; see ``Handler._close_without_reset``.
+LINGER_CLOSE_S = 1.0
 
 # Upper bound on one BLE request as seen from an HTTP handler thread.  The
 # worst legitimate case is slow but finite: 60 s scan budget + 3 link attempts
@@ -312,6 +317,30 @@ class Handler(BaseHTTPRequestHandler):
             log.error("BLE request exceeded %.0fs; abandoning the wait", BLE_REQUEST_TIMEOUT)
             return False, f"lock still busy after {BLE_REQUEST_TIMEOUT:.0f}s", HTTPStatus.GATEWAY_TIMEOUT
 
+    def _close_without_reset(self) -> None:
+        """End this connection after a reply whose request body was not read.
+
+        The client may still be sending the body we rejected.  If the socket is
+        closed while those bytes are in flight, the TCP stack answers them with
+        a reset, and on Windows that reset races the 413 reply: the client then
+        sees "connection aborted" instead of the status line.  So send FIN,
+        discard whatever arrives until the client closes, and give up after
+        ``LINGER_CLOSE_S`` seconds.  Nothing read here is kept.
+        """
+        self.close_connection = True
+        try:
+            self.connection.shutdown(socket.SHUT_WR)
+            deadline = time.monotonic() + LINGER_CLOSE_S
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self.connection.settimeout(remaining)
+                if not self.connection.recv(65536):
+                    return  # the client closed: nothing else can arrive
+        except OSError:
+            pass  # already reset by the peer; nothing left to protect
+
     # -------------------------------------------------------------- routes
     def do_GET(self) -> None:  # noqa: N802
         assert STATE is not None
@@ -374,7 +403,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send(HTTPStatus.BAD_REQUEST, _html("<p class='err'>Bad Content-Length</p>"))
             return
         if length < 0 or length > MAX_BODY_BYTES:
+            # The body is deliberately left unread (it may be arbitrarily large).
             self._send(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, _html("<p class='err'>Request too large</p>"))
+            self._close_without_reset()
             return
         form = parse_qs(self.rfile.read(length).decode("utf-8", "replace") if length else "")
         token = (form.get("token") or [""])[0]

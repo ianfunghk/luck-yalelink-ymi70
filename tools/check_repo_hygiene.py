@@ -17,7 +17,8 @@ Usage::
 
 Rules
 -----
-1. No absolute home paths other than the ``/Users/you`` placeholder.
+1. No absolute home path (macOS ``/Users/you``, Linux ``/home/you``, Windows
+   ``C:\\Users\\you``) with a real user name; ``you`` is the only allowed placeholder.
 2. No MAC address outside the synthetic allowlist below.
 3. No 64-hex (32-byte) blob in Markdown — that is the shape of an ``SKr``.
 4. No ``DIAG our_priv`` / ``SKc`` / ``raw_shared`` line (session key dumps).
@@ -45,7 +46,9 @@ ALLOWED_MACS = {
 }
 
 MAC_RE = re.compile(r"(?<![0-9A-Fa-f:])((?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2})(?![0-9A-Fa-f:])")
-HOME_PATH_RE = re.compile(r"(/Users/|/home/)([A-Za-z0-9._-]+)")
+# macOS ``/Users/<name>``, Linux ``/home/<name>`` or Windows ``C:\Users\<name>``
+# / ``C:/Users/<name>`` (drive letter case-insensitive).  Only ``you`` may follow.
+HOME_PATH_RE = re.compile(r"((?:/Users/|/home/)|[A-Za-z]:[\\/]+Users[\\/]+)([A-Za-z0-9._-]+)")
 HEX64_RE = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{64}(?![0-9A-Fa-f])")
 # A DIAG line that actually carries key material. Code that *emits* the line
 # (``log.warning("DIAG our_priv=%s", …)``) has no hex literal and is fine.

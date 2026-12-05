@@ -45,14 +45,14 @@ secure  — YMI70 with the BUILT-IN Bluetooth module ("BLE_Main", name iRe_PK).
 ```
 yalelink/protocol.py      Legacy iRevo frame build/parse, XOR checksum, 0x72 auth math, key recovery
 yalelink/secure.py        BLE_Main secure envelope: FrameModelSecure, AES-128-ECB, Curve25519, PBKDF2
-yalelink/client.py        Legacy BLE session state machine (bleak / CoreBluetooth)
+yalelink/client.py        Legacy BLE session state machine (bleak: CoreBluetooth, WinRT or BlueZ)
 yalelink/secure_client.py BLE_Main session: normal-mode handshake (EKr/EKc) + registration mode
 yale_unlock.py            CLI: scan · info · register · register-secure · status · unlock · lock
 yale_server.py            Remote-unlock HTTP server (stdlib only, both dialects)
 tools/parse_hci_log.py    Android btsnoop_hci.log / .cfa → ATT frames + auto key recovery
 tools/extract_packets.py  snoop log → clean 20-byte BLE_Main packets, both directions
 tools/check_repo_hygiene.py  CI guard: fails on a real MAC, SKr, DIAG dump or key
-tests/                    pytest unit tests + fake-lock handshake simulation + server tests
+tests/                    pytest unit tests + fake-lock handshake simulation + server tests (incl. the server as a real process, `tests/test_server_process.py`)
 com.yalelink.server.plist launchd service template
 BLE_MAIN_PROTOCOL.md      Secure protocol write-up (from Yale Link 2.8.0)
 PROTOCOL_NOTES.md         Legacy dialect, observed values, security notes
@@ -66,10 +66,11 @@ or run.
 ## Requirements
 
 * Python 3.10 or newer.
-* macOS for the Bluetooth side (the client uses CoreBluetooth through `bleak`).
-  Linux/Windows work for the `bleak` backends those platforms provide, but the
-  phone-address workaround is written for macOS.
-* No hardware is needed for the test suite — it runs headless.
+* macOS, Windows 10/11 or Linux for the Bluetooth side. The client talks to the
+  radio through [`bleak`](https://github.com/hbldh/bleak), which uses
+  CoreBluetooth on macOS, WinRT on Windows (pip installs its `winrt-*`
+  packages automatically) and BlueZ on Linux.
+* No hardware is needed for the test suite — it runs headless on all three.
 
 ## Setup
 
@@ -82,14 +83,48 @@ export PYTHONDONTWRITEBYTECODE=1        # macOS system Python caches outside the
 ./.venv/bin/python tools/check_repo_hygiene.py  # no real identifiers or secrets
 ```
 
+On Windows (PowerShell) the same steps are:
+
+```powershell
+cd luck-yalelink-ymi70                  # wherever you cloned this repo
+python -m venv .venv                     # Python 3.10+ from python.org ("python" must not open the Microsoft Store)
+.\.venv\Scripts\python -m pip install -r requirements-dev.txt   # runtime + test tooling
+$env:PYTHONDONTWRITEBYTECODE = "1"      # this session only; `setx PYTHONDONTWRITEBYTECODE 1` makes it permanent
+.\.venv\Scripts\python -m pytest tests/ -q              # all tests, no hardware
+.\.venv\Scripts\python tools\check_repo_hygiene.py
+```
+
+Elsewhere in this README, read `./.venv/bin/python <script>` as
+`.\.venv\Scripts\python <script>` and `export NAME=value` as `$env:NAME = "value"`.
+
 Or install it as a package (adds a `yale-unlock` command):
 
 ```bash
 pip install -e ".[dev]"
 ```
 
-Bluetooth: System Settings → Bluetooth **On**. The first BLE call from a
-terminal may trigger a macOS Bluetooth permission prompt — allow it.
+Bluetooth: on macOS, System Settings → Bluetooth **On**; the first BLE call
+from a terminal may trigger a macOS Bluetooth permission prompt — allow it.
+On Windows, Settings → Bluetooth & devices → Bluetooth **On**.
+
+### Windows notes
+
+* **Lock address.** `scan` prints `address=` exactly as bleak reports it on that
+  platform: a CoreBluetooth UUID on macOS, a Bluetooth MAC address on Windows.
+  Pass it verbatim to `--address` or `YALELINK_ADDRESS`.
+* **Config directory.** Same layout as on macOS: `%USERPROFILE%\.config\yalelink\`
+  holds `skr`, `key` and `phone_address`. Windows has no POSIX `0600`; the files
+  are protected by your user-profile permissions, and the tool says so instead
+  of reporting a mode it did not set.
+* **Phone address.** The `system_profiler` lookup is macOS-only and is skipped
+  on Windows; the tool generates and persists a random phone address, exactly
+  as it does on macOS when `system_profiler` reports nothing.
+* **Server at start-up.** There is no launchd on Windows; see "Remote unlock for
+  guests" for running `yale_server.py` from a terminal or Task Scheduler.
+* **Validation status.** The whole test suite, including the server run as a real
+  process, passes on Windows, but the Bluetooth path against a real lock has
+  only been verified on macOS. Go through `scan` → `register-secure` →
+  `unlock --dry-run` first, and report `-v` output with every address redacted.
 
 ## Everyday use — YMI70 with built-in Bluetooth (secure dialect)
 
@@ -98,18 +133,20 @@ terminal may trigger a macOS Bluetooth permission prompt — allow it.
 ./.venv/bin/python yale_unlock.py scan
 #    iRe_PK  address=<UUID> …  BLE_Main advt : bd=… mode=10 (NORMAL)
 
-# 2. ONE TIME: register this Mac as a phone.
+# 2. ONE TIME: register this machine as a phone.
 #    Put the lock in REGISTRATION mode first (hold its registration / "R"
 #    button until it beeps — the same "add phone" mode the Yale Link app used;
 #    `scan` then shows mode=12). Then:
 ./.venv/bin/python yale_unlock.py register-secure --address <UUID>
 #    → generates a Curve25519 key pair, runs the ECDH + 0x72/0x70/0x73
-#      handshake, and saves the long-term key to ~/.config/yalelink/skr (0600).
-#    The lock now has a credential slot for this Mac, exactly as it did for
-#    your Android phone. Existing phones keep working.
+#      handshake, and saves the long-term key to ~/.config/yalelink/skr
+#      (owner-only permissions; see "Windows notes" above).
+#    The lock now has a credential slot for this machine, exactly as it did
+#    for your Android phone. Existing phones keep working.
 #    It also freezes the phone address it presented to
-#    ~/.config/yalelink/phone_address (0600). The lock keys your slot on that
-#    address, so keep the two files together — losing it means re-registering.
+#    ~/.config/yalelink/phone_address (owner-only permissions). The lock keys
+#    your slot on that address, so keep the two files together — losing it
+#    means re-registering.
 
 # 3. Unlock / lock / status (SKr from step 2)
 ./.venv/bin/python yale_unlock.py unlock --dialect secure --address <UUID>
@@ -120,7 +157,7 @@ terminal may trigger a macOS Bluetooth permission prompt — allow it.
 
 Set `YALELINK_ADDRESS=<UUID>` and `YALELINK_DIALECT=secure` in your shell to
 skip the flags. The handshake is a fresh Curve25519 exchange every session;
-`SKr` never leaves the Mac and only its PBKDF2 derivative ever touches the
+`SKr` never leaves this machine and only its PBKDF2 derivative ever touches the
 radio, encrypted.
 
 ## Everyday use — legacy plug-in module
@@ -147,7 +184,7 @@ is burned in at the factory and handed to the app at pairing time. Options:
    # … "0x72 authentication pairs found … -> product key = XXXXXXXXXXXX0000"
    ./.venv/bin/python yale_unlock.py recover-key --challenge <24hex> --response <24hex> --save
    ```
-   The key is written to `~/.config/yalelink/key` (mode 0600). Never commit it.
+   The key is written to `~/.config/yalelink/key` (owner-only permissions). Never commit it.
 2. **From the lock in registration mode** (owner, lock must be put into
    "add phone" mode on the keypad):
    ```bash
@@ -177,7 +214,7 @@ shared secret of *your* registration session, so `register-secure` is the only
 The full write-up, frame diagrams and the captured session are in
 [BLE_MAIN_PROTOCOL.md](BLE_MAIN_PROTOCOL.md).
 
-> **Verified on hardware.** `register-secure` and `unlock` have both been run
+> **Verified on hardware (macOS).** `register-secure` and `unlock` have both been run
 > successfully against a real YMI70 (firmware 48). Other lock models or firmware
 > versions may behave differently; if one does, the `-v` log says whether the
 > lock rejected our public key (`02`), could not decrypt a frame (`NACK 04`) or
@@ -185,9 +222,9 @@ The full write-up, frame diagrams and the captured session are in
 
 ## Remote unlock for guests
 
-Run the server on a Mac that stays within Bluetooth range of the door, and
-expose it **only** through Tailscale or an authenticated HTTPS tunnel — never
-plain port-forwarding.
+Run the server on a machine (macOS, Windows or Linux) that stays within
+Bluetooth range of the door, and expose it **only** through Tailscale or an
+authenticated HTTPS tunnel — never plain port-forwarding.
 
 ```bash
 export YALELINK_ADDRESS=<UUID>
@@ -221,22 +258,27 @@ A guest link is spent only by a **successful** unlock. If the visitor's tap is
 rate limited (429) or the lock was asleep, the link stays valid until its TTL
 and they can simply tap again.
 
-Run it as a service: copy [com.yalelink.server.plist](com.yalelink.server.plist)
+Run it as a service on macOS: copy [com.yalelink.server.plist](com.yalelink.server.plist)
 to `~/Library/LaunchAgents/`, fill in the three placeholders, then
 `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.yalelink.server.plist`.
+There is no service script for Windows or Linux yet: there, set the same
+variables in the session (`$env:YALELINK_TOKEN = "..."` in PowerShell), run
+`yale_server.py` from a terminal, or register it with Task Scheduler / a user
+systemd unit yourself.
 
 Run the integration tests (dry-run, no lock needed):
 
 ```bash
-./tests/test_server.sh     # 17/17
+./.venv/bin/python -m pytest tests/test_server_process.py -q   # 17 checks, any OS (also part of `pytest tests/`)
+./tests/test_server.sh                              # the same 17 checks as a bash + curl script (macOS/Linux)
 ```
 
 ## Tests
 
 ```bash
-./.venv/bin/python -m pytest tests/ -q                 # protocol, secure envelope, fake-lock handshake simulation, HTTP server
+./.venv/bin/python -m pytest tests/ -q                 # protocol, secure envelope, fake-lock handshake simulation, HTTP server, server as a real process
 ./.venv/bin/python tests/make_sample_btsnoop.py        # HCI parser end-to-end
-./tests/test_server.sh                                  # server integration (17)
+./tests/test_server.sh                                  # server integration (17) as a bash + curl script; the pytest run above covers Windows
 python tools/check_repo_hygiene.py                      # no real MAC / SKr / DIAG dump / key
 ```
 
@@ -244,7 +286,7 @@ python tools/check_repo_hygiene.py                      # no real MAC / SKr / DI
 
 * Protocol reference: [LoyieKing/ha-yale-irevo](https://github.com/LoyieKing/ha-yale-irevo) (`PROTOCOL.md`, MIT) — reverse-engineered from `com.irevo.blepack` and `com.yale.blen`.
 * Auth weakness / known-answer pair: CVE-2019-17627 write-up by PwnMonkeyLab.
-* BLE on macOS: [bleak](https://github.com/hbldh/bleak) (CoreBluetooth backend).
+* BLE: [bleak](https://github.com/hbldh/bleak) — CoreBluetooth on macOS, WinRT on Windows, BlueZ on Linux.
 
 ## Contributing
 

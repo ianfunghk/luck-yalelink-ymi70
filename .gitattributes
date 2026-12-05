@@ -1,0 +1,6 @@
+# Keep text files LF in the working tree on every platform, as .editorconfig
+# already asks editors to do.  Without this, a Windows checkout (default
+# core.autocrlf=true) gets CRLF copies and `tests/test_server.sh` cannot run
+# under Git Bash or WSL.  Binary files are left alone by `text=auto`.
+* text=auto eol=lf
+*.sh text eol=lf

@@ -8,15 +8,17 @@ The YMI70 stores one key slot per *phone address*.  Two messages carry it:
 
 Android has ``BluetoothAdapter.getAddress()`` (and falls back to the Wi-Fi MAC,
 then to a random value it stores forever — see ``LauncherActivity``).  macOS
-exposes no controller MAC at all, so we do what the app does in its last
-resort: generate a random 6-byte address once and persist it, because the lock
-keys our slot on it.  ``00:00:00:00:00:00`` must never be used — the app
-explicitly regenerates while the value contains ``000000``.
+exposes no controller MAC at all, and neither does Windows or Linux through
+bleak, so we do what the app does in its last resort: generate a random
+6-byte address once and persist it, because the lock keys our slot on it.
+``00:00:00:00:00:00`` must never be used — the app explicitly regenerates
+while the value contains ``000000``.
 """
 
 from __future__ import annotations
 
 import os
+import platform
 import subprocess
 from pathlib import Path
 
@@ -47,7 +49,14 @@ def _from_file(path: Path) -> str | None:
 
 
 def _from_system_profiler() -> str | None:
-    """macOS sometimes reports a real address; usually it reports nothing."""
+    """macOS sometimes reports a real address; usually it reports nothing.
+
+    ``system_profiler`` only exists on macOS.  On Windows and Linux this
+    returns ``None`` straight away, so ``controller_address`` falls through to
+    the generated, persisted address instead of spawning a missing binary.
+    """
+    if platform.system() != "Darwin":
+        return None
     try:
         out = subprocess.check_output(
             ["system_profiler", "SPBluetoothDataType"], text=True, timeout=5
@@ -66,13 +75,27 @@ def _from_system_profiler() -> str | None:
     return None
 
 
+def protect(path: Path) -> str:
+    """Make a key file owner-only where the OS supports it; describe the result.
+
+    POSIX: ``chmod 0600``.  Windows has no POSIX mode bits — ``os.chmod`` there
+    only toggles the read-only attribute — so the file is left to the user-profile
+    ACL that ``~/.config`` already carries, and the caller prints that instead of
+    claiming ``0600``.
+    """
+    if os.name == "posix":
+        os.chmod(path, 0o600)
+        return "mode 0600"
+    return "protected by your user profile permissions; this OS has no POSIX mode bits"
+
+
 def _generate(path: Path) -> str:
     raw = os.urandom(6).hex().upper()
     while not _is_usable(raw):  # LauncherActivity regenerates while it has 000000
         raw = os.urandom(6).hex().upper()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(raw + "\n")
-    os.chmod(path, 0o600)
+    protect(path)
     return raw
 
 
@@ -110,7 +133,7 @@ def remember(compact: str, path: Path | None = None) -> Path:
         raise ProtocolError(f"refusing to remember unusable phone address {value!r}")
     addr_file.parent.mkdir(parents=True, exist_ok=True)
     addr_file.write_text(value + "\n")
-    os.chmod(addr_file, 0o600)
+    protect(addr_file)
     return addr_file
 
 

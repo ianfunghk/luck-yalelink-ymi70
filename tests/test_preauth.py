@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from pathlib import Path
 
 import pytest
@@ -183,6 +184,42 @@ def test_remember_rejects_placeholder(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("YALELINK_PHONE_ADDR_FILE", str(tmp_path / "phone_address"))
     with pytest.raises(p.ProtocolError):
         localaddr.remember("000000000000")
+
+
+def test_system_profiler_is_only_used_on_macos(tmp_path: Path, monkeypatch):
+    """Windows and Linux have no ``system_profiler``: never spawn it there.
+
+    Before the platform guard, every ``controller_address()`` call without a
+    persisted address shelled out to a binary that only exists on macOS — a
+    missing executable on Windows, a 5 s timeout on Linux.
+    """
+    monkeypatch.delenv("YALELINK_CONTROLLER_ADDRESS", raising=False)
+    monkeypatch.setenv("YALELINK_PHONE_ADDR_FILE", str(tmp_path / "phone_address"))
+    monkeypatch.setattr(localaddr.platform, "system", lambda: "Windows")
+
+    def no_spawn(*args, **kwargs):
+        pytest.fail("system_profiler must not be spawned off macOS")
+
+    monkeypatch.setattr(localaddr.subprocess, "check_output", no_spawn)
+    assert localaddr._from_system_profiler() is None
+
+    # The fallback is the generated, persisted address — never a placeholder.
+    addr = localaddr.controller_address()
+    assert len(addr) == 12 and "000000" not in addr
+    assert (tmp_path / "phone_address").read_text().strip() == addr
+
+
+def test_protect_describes_what_the_os_really_did(tmp_path: Path):
+    """``0600`` exists only on POSIX; elsewhere the tool must not claim it."""
+    key = tmp_path / "key"
+    key.write_text("EF58FCCE6B9A0000\n")
+    note = localaddr.protect(key)
+    if os.name == "posix":
+        assert note == "mode 0600"
+        assert key.stat().st_mode & 0o777 == 0o600
+    else:
+        assert "0600" not in note
+        assert key.read_text() == "EF58FCCE6B9A0000\n"  # untouched: never made read-only
 
 
 def test_session_keys_are_not_logged_without_opt_in(monkeypatch, caplog):
