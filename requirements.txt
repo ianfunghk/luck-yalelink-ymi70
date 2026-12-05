@@ -1,0 +1,4 @@
+# Runtime dependencies only.
+# Development/test tooling: pip install -r requirements-dev.txt
+bleak>=0.22
+cryptography>=42

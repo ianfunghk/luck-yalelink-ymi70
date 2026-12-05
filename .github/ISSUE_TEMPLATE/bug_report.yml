@@ -1,0 +1,66 @@
+name: Bug report
+description: Something does not work — scanning, registering, unlocking or the server
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Before you paste anything:** a `-v` log contains every frame of a real
+        session, and a capture contains your lock's and phone's BD addresses.
+        Redact every six-byte address to `AA:BB:CC:DD:EE:FF` and never include
+        a `DIAG` line, an `SKr`, or a `*.cfa` file. See SECURITY.md.
+
+  - type: dropdown
+    id: dialect
+    attributes:
+      label: Dialect
+      description: What does `yale_unlock.py scan` show?
+      options:
+        - secure (YMI70 built-in Bluetooth, name iRe_PK)
+        - legacy (iRevo plug-in module, name iRevoLock)
+        - not sure
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Version / commit
+      placeholder: output of `git rev-parse --short HEAD`
+    validations:
+      required: true
+
+  - type: input
+    id: platform
+    attributes:
+      label: OS and Python
+      placeholder: macOS 14.5, Python 3.11.9
+    validations:
+      required: true
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The exact command and the output. Redact addresses.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Confirmation
+      options:
+        - label: I redacted every real lock/phone address and removed all DIAG lines.
+          required: true
+        - label: I did not attach an SKr, a private key, or a `*.cfa`/btsnoop capture.
+          required: true
+        - label: This is a lock I own.
+          required: true

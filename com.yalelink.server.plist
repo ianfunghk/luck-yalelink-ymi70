@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  launchd service template for the Yale Link remote-unlock server.
+
+  Before installing, replace every REPLACE_WITH_* placeholder below:
+
+    REPLACE_WITH_PROJECT_PATH   absolute path to your clone of this repo
+                                (e.g. /Users/you/git/luck-yalelink-ymi70)
+    REPLACE_WITH_HOME           your home directory (e.g. /Users/you)
+    REPLACE_WITH_LOCK_ADDRESS   CoreBluetooth UUID of the lock (from `yale_unlock.py scan`)
+    REPLACE_WITH_RANDOM_TOKEN   output of:
+                                python3 -c 'import secrets;print(secrets.token_urlsafe(32))'
+
+  Install:
+      cp com.yalelink.server.plist ~/Library/LaunchAgents/
+      nano ~/Library/LaunchAgents/com.yalelink.server.plist   # fill in the placeholders
+      launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.yalelink.server.plist
+
+  Uninstall:
+      launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.yalelink.server.plist
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.yalelink.server</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>REPLACE_WITH_PROJECT_PATH/.venv/bin/python</string>
+        <string>-B</string>
+        <string>REPLACE_WITH_PROJECT_PATH/yale_server.py</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>REPLACE_WITH_PROJECT_PATH</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <!-- CoreBluetooth UUID of the lock (from `yale_unlock.py scan`) -->
+        <key>YALELINK_ADDRESS</key>
+        <string>REPLACE_WITH_LOCK_ADDRESS</string>
+        <!-- Generate: python3 -c 'import secrets;print(secrets.token_urlsafe(32))' -->
+        <key>YALELINK_TOKEN</key>
+        <string>REPLACE_WITH_RANDOM_TOKEN</string>
+        <!-- YMI70 built-in Bluetooth (BLE_Main). Omit this key for the legacy plug-in module. -->
+        <key>YALELINK_DIALECT</key>
+        <string>secure</string>
+        <!-- Long-term key written by `yale_unlock.py register-secure` (secure dialect only) -->
+        <key>YALELINK_SKR_FILE</key>
+        <string>REPLACE_WITH_HOME/.config/yalelink/skr</string>
+        <key>YALELINK_BIND</key>
+        <string>127.0.0.1</string>
+        <key>YALELINK_PORT</key>
+        <string>8787</string>
+        <!-- Set to 0 once the lock actually unlocks; 1 = log only, no BLE writes -->
+        <key>YALELINK_DRY_RUN</key>
+        <string>1</string>
+        <key>PYTHONDONTWRITEBYTECODE</key>
+        <string>1</string>
+    </dict>
+
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+
+    <!-- Bluetooth on macOS is tied to the user session -->
+    <key>LimitLoadToSessionType</key>
+    <string>Aqua</string>
+
+    <key>StandardOutPath</key>
+    <string>REPLACE_WITH_HOME/Library/Logs/yalelink.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>REPLACE_WITH_HOME/Library/Logs/yalelink.err.log</string>
+</dict>
+</plist>

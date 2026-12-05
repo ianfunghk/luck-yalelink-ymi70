@@ -1,0 +1,81 @@
+name: tests
+
+on:
+  push:
+    # `debug` is the active development branch (origin/HEAD); without it here
+    # every commit on it bypassed CI entirely.
+    branches: [main, master, debug]
+  pull_request:
+
+# Least privilege: this workflow only reads the checkout.
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install -r requirements-dev.txt
+      # No Bluetooth hardware required: the suite fakes the scanner/BLE client.
+      - name: Unit + HTTP tests
+        run: python -m pytest tests/ -q
+
+  hygiene:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # Fails if a real lock/phone MAC, an SKr, a DIAG dump or a private key
+      # ever reaches a tracked file. See SECURITY.md.
+      - name: No device identifiers or secrets
+        run: python tools/check_repo_hygiene.py
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install ruff
+      - run: ruff check .
+
+  hci-parser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install -r requirements.txt
+      # Builds a synthetic btsnoop log in a temp dir and re-recovers the key.
+      - run: python tests/make_sample_btsnoop.py
+
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install -r requirements.txt
+      # Dry-run only (YALELINK_DRY_RUN=1): no lock, no radio, ephemeral temp dir.
+      - run: PYTHON=python ./tests/test_server.sh

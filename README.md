@@ -1,0 +1,265 @@
+# yaleLink — local Bluetooth control for Yale iRevo locks (YMI70)
+
+A replacement for the retired **Yale Link** app (shuts down 31 Dec 2026) so you
+can keep operating your lock from your own devices. It talks to the lock
+directly over Bluetooth Low Energy — no vendor cloud, no account.
+
+> Only operate locks you own. The key-recovery tooling exists so an owner can
+> keep using their own lock after the vendor app disappears.
+
+> **Unofficial project.** This is an independent, community-maintained tool. It
+> is not affiliated with, endorsed by, or supported by Yale, iRevo or ASSA
+> ABLOY. *Yale* and *iRevo* are trademarks of their respective owners. The
+> protocol details were recovered by reverse engineering the vendor app solely
+> to interoperate with locks their owners already have; no vendor code is
+> included in this repository.
+
+**只想盡快開始？** 睇 [QUICKSTART.md](QUICKSTART.md)（繁體中文逐步指令指南，YMI70 內置藍牙）。
+
+## Status at a glance
+
+| Capability | State |
+|---|---|
+| Scan for the lock, connect, dump GATT + Device Information | **working** (verified on a YMI70) |
+| Documented iRevo "BLEPACK2" protocol (legacy plug-in module): auth, unlock, lock, status | **implemented + unit-tested** (incl. published known-answer) |
+| Key recovery from a captured challenge/response (`0x72`) | **implemented + tested** |
+| Android HCI snoop-log parser (`btsnoop` / Qualcomm `.cfa`) | **implemented**, verified on a real 1.3 MB capture |
+| **YMI70 built-in "BLE_Main" secure dialect** | **recovered from the vendor app (Yale Link 2.8.0) and implemented** — Curve25519 ECDH + PBKDF2 + AES-128-ECB envelope; every captured frame passes the checksum; full handshake simulated against a fake lock |
+| Remote-unlock web server (token auth, one-time guest links, rate limit, audit log) | **implemented, 17/17 integration tests pass**, both dialects |
+
+### Two dialects — which one is your lock?
+
+```
+legacy  — iRevo "Bluetooth Pack" plug-in module.  FFE1/FFE2/FFE3, plaintext
+          0x72 challenge, static 6-byte productInfo key.  (--dialect legacy, default)
+secure  — YMI70 with the BUILT-IN Bluetooth module ("BLE_Main", name iRe_PK).
+          Service 687affe0-ec41-482e-87d9-d05230C28F42, one characteristic,
+          20-byte frames: Curve25519 ECDH → PBKDF2 → AES-128-ECB around the
+          legacy protocol.  (--dialect secure)   See BLE_MAIN_PROTOCOL.md.
+```
+
+`scan` tells you which one a given lock speaks. YMI70 locks are **secure**.
+
+## Layout
+
+```
+yalelink/protocol.py      Legacy iRevo frame build/parse, XOR checksum, 0x72 auth math, key recovery
+yalelink/secure.py        BLE_Main secure envelope: FrameModelSecure, AES-128-ECB, Curve25519, PBKDF2
+yalelink/client.py        Legacy BLE session state machine (bleak / CoreBluetooth)
+yalelink/secure_client.py BLE_Main session: normal-mode handshake (EKr/EKc) + registration mode
+yale_unlock.py            CLI: scan · info · register · register-secure · status · unlock · lock
+yale_server.py            Remote-unlock HTTP server (stdlib only, both dialects)
+tools/parse_hci_log.py    Android btsnoop_hci.log / .cfa → ATT frames + auto key recovery
+tools/extract_packets.py  snoop log → clean 20-byte BLE_Main packets, both directions
+tools/check_repo_hygiene.py  CI guard: fails on a real MAC, SKr, DIAG dump or key
+tests/                    pytest unit tests + fake-lock handshake simulation + server tests
+com.yalelink.server.plist launchd service template
+BLE_MAIN_PROTOCOL.md      Secure protocol write-up (from Yale Link 2.8.0)
+PROTOCOL_NOTES.md         Legacy dialect, observed values, security notes
+```
+
+There is deliberately no vendor binary, decompiled source or capture log in
+this repository. Analysis artefacts stay in a local scratch directory you
+create yourself (see `CONTRIBUTING.md`); nothing here needs them to build, test
+or run.
+
+## Requirements
+
+* Python 3.10 or newer.
+* macOS for the Bluetooth side (the client uses CoreBluetooth through `bleak`).
+  Linux/Windows work for the `bleak` backends those platforms provide, but the
+  phone-address workaround is written for macOS.
+* No hardware is needed for the test suite — it runs headless.
+
+## Setup
+
+```bash
+cd luck-yalelink-ymi70   # wherever you cloned this repo
+python3 -m venv .venv
+./.venv/bin/pip install -r requirements-dev.txt   # runtime + test tooling
+export PYTHONDONTWRITEBYTECODE=1        # macOS system Python caches outside the sandbox otherwise
+./.venv/bin/python -m pytest tests/ -q  # all tests, no hardware
+./.venv/bin/python tools/check_repo_hygiene.py  # no real identifiers or secrets
+```
+
+Or install it as a package (adds a `yale-unlock` command):
+
+```bash
+pip install -e ".[dev]"
+```
+
+Bluetooth: System Settings → Bluetooth **On**. The first BLE call from a
+terminal may trigger a macOS Bluetooth permission prompt — allow it.
+
+## Everyday use — YMI70 with built-in Bluetooth (secure dialect)
+
+```bash
+# 1. Find the lock and confirm it is the BLE_Main dialect
+./.venv/bin/python yale_unlock.py scan
+#    iRe_PK  address=<UUID> …  BLE_Main advt : bd=… mode=10 (NORMAL)
+
+# 2. ONE TIME: register this Mac as a phone.
+#    Put the lock in REGISTRATION mode first (hold its registration / "R"
+#    button until it beeps — the same "add phone" mode the Yale Link app used;
+#    `scan` then shows mode=12). Then:
+./.venv/bin/python yale_unlock.py register-secure --address <UUID>
+#    → generates a Curve25519 key pair, runs the ECDH + 0x72/0x70/0x73
+#      handshake, and saves the long-term key to ~/.config/yalelink/skr (0600).
+#    The lock now has a credential slot for this Mac, exactly as it did for
+#    your Android phone. Existing phones keep working.
+#    It also freezes the phone address it presented to
+#    ~/.config/yalelink/phone_address (0600). The lock keys your slot on that
+#    address, so keep the two files together — losing it means re-registering.
+
+# 3. Unlock / lock / status (SKr from step 2)
+./.venv/bin/python yale_unlock.py unlock --dialect secure --address <UUID>
+./.venv/bin/python yale_unlock.py lock   --dialect secure --address <UUID>
+./.venv/bin/python yale_unlock.py status --dialect secure --address <UUID>
+./.venv/bin/python yale_unlock.py unlock --dialect secure --dry-run   # frames only, writes nothing
+```
+
+Set `YALELINK_ADDRESS=<UUID>` and `YALELINK_DIALECT=secure` in your shell to
+skip the flags. The handshake is a fresh Curve25519 exchange every session;
+`SKr` never leaves the Mac and only its PBKDF2 derivative ever touches the
+radio, encrypted.
+
+## Everyday use — legacy plug-in module
+
+```bash
+./.venv/bin/python yale_unlock.py scan
+./.venv/bin/python yale_unlock.py info --address <UUID>
+./.venv/bin/python yale_unlock.py status --address <UUID>
+./.venv/bin/python yale_unlock.py unlock --address <UUID>
+./.venv/bin/python yale_unlock.py unlock --dry-run      # prints frames, writes nothing
+```
+
+## Getting the key
+
+The lock authenticates the phone with a static 6-byte **productInfo** key that
+is burned in at the factory and handed to the app at pairing time. Options:
+
+1. **From an Android HCI snoop log** (most reliable, works for the owner):
+   Developer options → *Bluetooth HCI snoop log* ON → toggle Bluetooth → open
+   Yale Link → unlock → pull `/data/misc/bluetooth/logs/btsnoop_hci.log` (or
+   from `adb bugreport`). Then:
+   ```bash
+   ./.venv/bin/python tools/parse_hci_log.py btsnoop_hci.log
+   # … "0x72 authentication pairs found … -> product key = XXXXXXXXXXXX0000"
+   ./.venv/bin/python yale_unlock.py recover-key --challenge <24hex> --response <24hex> --save
+   ```
+   The key is written to `~/.config/yalelink/key` (mode 0600). Never commit it.
+2. **From the lock in registration mode** (owner, lock must be put into
+   "add phone" mode on the keypad):
+   ```bash
+   ./.venv/bin/python yale_unlock.py register --address <UUID>
+   ```
+
+Both paths apply to the **legacy** dialect only. For the **secure** dialect
+there is no static key to recover: the long-term `SKr` is the Curve25519
+shared secret of *your* registration session, so `register-secure` is the only
+(and correct) way to obtain it.
+
+## How the BLE_Main protocol was recovered (summary)
+
+1. Captured the official Android app unlocking the lock with an HCI snoop log
+   (`adb bugreport` → `FS/data/misc/bluetooth/logs/hci_snoop*.cfa`).
+   `tools/extract_packets.py` turned it into 50 clean 20-byte packets.
+2. Analysed the protocol implementation in the **Yale Link 2.8.0** app. The
+   envelope lives in `FrameModelSecure`, `SecurityModel` and
+   `SecureProtocolUtils`; the inner frame format in `NProtocol` / `FrameModel`.
+3. Ported it to `yalelink/secure.py` + `secure_client.py` and verified:
+   * XOR checksum + 20-byte layout on **every captured frame** (the 29 that
+     exercise the envelope are pinned as fixtures in `tests/test_secure.py`)
+   * AES-128 known answer, RFC 7748 X25519 vector, vendor-compatible PBKDF2
+   * full normal-mode handshake + unlock + lock, and the registration flow,
+     against an in-process fake lock that re-implements the lock's state machine.
+
+The full write-up, frame diagrams and the captured session are in
+[BLE_MAIN_PROTOCOL.md](BLE_MAIN_PROTOCOL.md).
+
+> **Verified on hardware.** `register-secure` and `unlock` have both been run
+> successfully against a real YMI70 (firmware 48). Other lock models or firmware
+> versions may behave differently; if one does, the `-v` log says whether the
+> lock rejected our public key (`02`), could not decrypt a frame (`NACK 04`) or
+> refused the authentication proof.
+
+## Remote unlock for guests
+
+Run the server on a Mac that stays within Bluetooth range of the door, and
+expose it **only** through Tailscale or an authenticated HTTPS tunnel — never
+plain port-forwarding.
+
+```bash
+export YALELINK_ADDRESS=<UUID>
+export YALELINK_DIALECT=secure      # YMI70 built-in Bluetooth (omit for legacy module)
+export YALELINK_TOKEN="$(python3 -c 'import secrets;print(secrets.token_urlsafe(32))')"
+export YALELINK_DRY_RUN=1            # 1 = log only; set 0 to really unlock
+./.venv/bin/python yale_server.py    # http://127.0.0.1:8787
+```
+
+* `GET /` — tiny web page: **Unlock** button + **Create guest link** (needs token;
+  the page embeds it in a hidden form field, so the buttons work after reload)
+* `POST /unlock` — with `Authorization: Bearer <token>` (works from iOS Shortcuts)
+* `POST /guest` — `ttl=<minutes>&label=<who>` → single-use link `/g/<code>`
+* `GET /status` — last 50 events (audit log)
+
+> **About the `?token=` URL.** The admin token may be passed as a query string
+> (`/?token=…`) so the web page can be opened in a browser. That URL stays in
+> the browser history and in any screenshot or synced tab of the device that
+> opened it. Open it only on devices you trust, prefer the
+> `Authorization: Bearer` header for anything automated (Shortcuts, scripts),
+> and regenerate `YALELINK_TOKEN` if the URL ever reached a device you do not
+> control.
+
+Defaults: rate limit 1 unlock / 20 s (`YALELINK_RATE_LIMIT`), guest TTL 15 min,
+bind `127.0.0.1` (`YALELINK_BIND`). All BLE work is serialised — the lock
+accepts one client at a time and reports "all-bad" otherwise. One HTTP request
+waits at most `YALELINK_BLE_TIMEOUT` seconds (default 240) on the Bluetooth
+path before answering 504, so a hung lock cannot pin a handler thread forever.
+
+A guest link is spent only by a **successful** unlock. If the visitor's tap is
+rate limited (429) or the lock was asleep, the link stays valid until its TTL
+and they can simply tap again.
+
+Run it as a service: copy [com.yalelink.server.plist](com.yalelink.server.plist)
+to `~/Library/LaunchAgents/`, fill in the three placeholders, then
+`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.yalelink.server.plist`.
+
+Run the integration tests (dry-run, no lock needed):
+
+```bash
+./tests/test_server.sh     # 17/17
+```
+
+## Tests
+
+```bash
+./.venv/bin/python -m pytest tests/ -q                 # protocol, secure envelope, fake-lock handshake simulation, HTTP server
+./.venv/bin/python tests/make_sample_btsnoop.py        # HCI parser end-to-end
+./tests/test_server.sh                                  # server integration (17)
+python tools/check_repo_hygiene.py                      # no real MAC / SKr / DIAG dump / key
+```
+
+## Credits
+
+* Protocol reference: [LoyieKing/ha-yale-irevo](https://github.com/LoyieKing/ha-yale-irevo) (`PROTOCOL.md`, MIT) — reverse-engineered from `com.irevo.blepack` and `com.yale.blen`.
+* Auth weakness / known-answer pair: CVE-2019-17627 write-up by PwnMonkeyLab.
+* BLE on macOS: [bleak](https://github.com/hbldh/bleak) (CoreBluetooth backend).
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Two rules matter more than usual here:
+never commit anything that identifies a real lock, phone or machine (no MACs,
+no `SKr`, no captures, no `-v` logs), and never operate a lock you do not own.
+`python tools/check_repo_hygiene.py` enforces the first in CI.
+
+## Security
+
+See [SECURITY.md](SECURITY.md) for how to report a problem and for the two
+rules that keep your lock safe: never publish your `SKr` / `phone_address`, and
+never publish `-v` or `--log-file` output.
+
+## License
+
+[MIT](LICENSE).
+

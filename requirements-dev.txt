@@ -1,0 +1,7 @@
+# Everything needed to develop and test (runtime + dev tooling).
+# `pip install -e .[dev]` works too once the package is installed.
+-r requirements.txt
+
+pytest>=8
+pytest-asyncio>=0.23
+ruff>=0.6

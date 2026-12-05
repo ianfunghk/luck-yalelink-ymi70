@@ -1,0 +1,67 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "yalelink"
+version = "0.1.0"
+description = "Local Bluetooth control for Yale iRevo / BLEPack locks (YMI70) — a replacement for the retired Yale Link app"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+authors = [{ name = "yaleLink contributors" }]
+keywords = ["yale", "irevo", "ble", "bluetooth", "smart-lock", "home-automation"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Home Automation",
+    "Topic :: Security :: Cryptography",
+]
+dependencies = [
+    "bleak>=0.22",
+    "cryptography>=42",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.23",
+    "ruff>=0.6",
+]
+
+[project.urls]
+Homepage = "https://github.com/ianfunghk/luck-yalelink-ymi70"
+Documentation = "https://github.com/ianfunghk/luck-yalelink-ymi70/blob/master/README.md"
+Issues = "https://github.com/ianfunghk/luck-yalelink-ymi70/issues"
+Security = "https://github.com/ianfunghk/luck-yalelink-ymi70/security/advisories/new"
+
+[project.scripts]
+yale-unlock = "yale_unlock:main"
+
+[tool.setuptools]
+packages = ["yalelink"]
+py-modules = ["yale_unlock", "yale_server"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+# Correctness-focused. The codebase deliberately keeps ``Optional[X]`` /
+# explicit ``typing`` imports (it mirrors the vendor protocol's structure),
+# so the wholesale-modernisation rules (UP) would only add churn.
+select = ["E4", "E7", "E9", "F", "B"]
+# Long protocol tables and the capture fixtures read better as-is.
+ignore = ["E501"]

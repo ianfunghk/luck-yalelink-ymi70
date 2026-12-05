@@ -1,0 +1,115 @@
+# Changelog
+
+All notable changes to this project are documented here.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- `tools/check_repo_hygiene.py` — CI guard that fails if a real lock/phone MAC,
+  a machine-specific path, an `SKr`-shaped blob, a `DIAG` dump or a private key
+  reaches a tracked file.
+- `tests/test_server.py` — HTTP tests for the remote-unlock server, including
+  the browser form flow, HTML escaping and security headers.
+- `pyproject.toml` with packaging metadata, pytest/ruff configuration and a
+  `yale-unlock` console script; `requirements-dev.txt` for tooling.
+- `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `.editorconfig`, issue and PR
+  templates.
+
+### Changed
+
+- Minimum supported Python is now 3.10 (3.9 reached end-of-life in October
+  2025). CI tests 3.10 and 3.13.
+- The web UI carries the admin token in a hidden form field, so the **Unlock
+  door** and **Create guest link** buttons work from the browser instead of
+  returning 401. This was a real bug: the page rendered, but every form post
+  was unauthenticated.
+- `requirements.txt` now lists runtime dependencies only; the previously
+  declared but unused `capstone` dependency is gone.
+- CI runs with least-privilege permissions and gains `hygiene` and `lint` jobs.
+- `normalize_hex` rejects stray non-hex characters instead of silently
+  deleting them; separators (`:`, `-`, `_`, whitespace) are still stripped.
+  A typo in `--challenge` now fails loudly.
+- `YaleSecureClient.forget_phone_address` is renamed to
+  `phone_address_is_known`: it only ever *reported* whether the lock holds the
+  slot, it never deleted anything.
+
+### Fixed
+
+- Reflected XSS in the guest-unlock and guest-link pages: every interpolated
+  value is HTML-escaped and the `Host` header is validated before it is echoed
+  into a link.
+- Security headers added (`Referrer-Policy: no-referrer`,
+  `X-Frame-Options: DENY`, `Content-Security-Policy`), so the admin token in
+  the query string cannot leak through a `Referer`.
+- Request bodies are capped at 64 KiB (413 instead of unbounded reads).
+- Removed the dead `YALELINK_ALLOW_REMOTE` knob, which implied a network guard
+  that did not exist.
+- **CI never ran on the `debug` branch** (the active development branch): the
+  workflow only triggered on `main`/`master`. It now also runs on push to
+  `debug`.
+- `zip(..., strict=True)` in the secure client's PT_05 diagnostic raised
+  `TypeError` on Python 3.9/3.10 venvs (the keyword is 3.10+ and was
+  unreachable on the dev machine's 3.9). The decrypt loop no longer needs it.
+- The server's BLE wait is bounded (`YALELINK_BLE_TIMEOUT`, default 240 s →
+  504) so a hung lock cannot pin an HTTP handler thread forever. The timeout
+  catches `concurrent.futures.TimeoutError`, which is a different class from
+  the builtin `TimeoutError` before Python 3.11.
+- **Guest links survive a failed attempt.** The code used to be consumed
+  *before* the unlock ran, so a rate-limited (429) or asleep lock burned the
+  single-use link and the visitor had to request a new one. It is now spent
+  only by a successful unlock.
+- Fragment reassembly: a fragment count that changes mid-message, a fragment
+  number outside `1..total`, or a zero total now raises and answers NACK 06
+  instead of silently splicing two transmissions; a duplicate fragment keeps
+  the first copy rather than overwriting.
+- Two concurrent requests on one BLE session used to clobber each other's
+  reply future (single slot); the second now fails fast with "another request
+  is already in flight" instead of both hanging.
+- `recover_product_info` now *verifies* the pair: `PERM` reuses key indices,
+  so a genuine pair is self-checking and an inconsistent one is rejected
+  instead of returning a key that does not reproduce the response.
+- Advert-vs-beacon mode values were indistinguishable magic numbers
+  (`0x10` in the advertised UUID vs `MODE_NORMAL = 0x11` in the beacon). They
+  are now named `ADVT_MODE_*` with a comment, so the discrepancy cannot be
+  "fixed" into a bug.
+
+### Removed
+
+- Dead code: `_refake()` in the secure client, a no-op service-filter block in
+  `client.find_characteristics`, a duplicated `self.key_index` assignment.
+
+### Added
+
+- `YALELINK_BLE_TIMEOUT` (server): upper bound on one Bluetooth request.
+- Tests for every item above: 136 → 151.
+
+## [0.1.0] - 2026-12-03
+
+Initial public release. A local replacement for the retired Yale Link app
+(shutting down 31 December 2026).
+
+### Added
+
+- **Legacy dialect** (iRevo "Bluetooth Pack" plug-in module): frame
+  build/parse, XOR checksum, `0x72` challenge/response auth, product-key
+  recovery from a captured pair, and a full unlock/lock/status session over
+  `bleak`.
+- **Secure dialect** (YMI70 built-in "BLE_Main" module): Curve25519 ECDH +
+  PBKDF2 + AES-128-ECB envelope (recovered from the vendor app), normal-mode
+  handshake, registration mode, and lock-state handling including the `12`
+  state the firmware reports for the whole motor cycle.
+- `yale_unlock.py` CLI: `scan`, `info`, `register`, `register-secure`,
+  `phones`, `phone-address`, `status`, `unlock`, `lock`, `recover-key`.
+- `yale_server.py`: token-authenticated remote unlock with single-use guest
+  links, rate limiting, an audit log, and a dry-run mode.
+- `tools/parse_hci_log.py` and friends: Android HCI snoop-log parser
+  (`btsnoop` / Qualcomm `.cfa`) with automatic legacy key recovery.
+- `com.yalelink.server.plist` launchd template.
+- `BLE_MAIN_PROTOCOL.md` and `PROTOCOL_NOTES.md` write-ups of both dialects.
+
+[Unreleased]: https://github.com/ianfunghk/luck-yalelink-ymi70/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/ianfunghk/luck-yalelink-ymi70/releases/tag/v0.1.0

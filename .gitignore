@@ -1,0 +1,43 @@
+# Local artefacts / secrets — never commit
+.venv/
+venv/
+__pycache__/
+*.pyc
+.env
+
+# Long-term keys and the phone address this machine registered with.
+# Losing them means re-registering; leaking them means someone else can open
+# the door. They live in ~/.config/yalelink/ and must never enter the repo.
+*.key
+skr
+phone_address
+
+# Never commit: real capture data
+# An HCI snoop log, bugreport or .cfa contains every frame of a real session
+# (and sometimes the session keys). A real lock/phone MAC is a permanent
+# hardware identifier. The test suite uses synthetic fixtures instead.
+.ref/
+*.log
+yale_register.log
+*.cfa
+*.btsnoop*
+*.cfa.zip
+bugreport-*.txt
+bugreport-*.zip
+hci_snoop*
+btsnoop_hci.log
+
+# Never commit: vendor binaries
+*.apk
+*.ipa
+extracted/
+
+# Build and tooling artefacts
+build/
+dist/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.DS_Store
+*.zip
