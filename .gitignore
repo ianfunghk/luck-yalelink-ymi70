@@ -35,6 +35,7 @@ extracted/
 # Build and tooling artefacts
 build/
 dist/
+node_modules/
 *.egg-info/
 .pytest_cache/
 .ruff_cache/
