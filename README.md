@@ -26,6 +26,7 @@ directly over Bluetooth Low Energy — no vendor cloud, no account.
 | Android HCI snoop-log parser (`btsnoop` / Qualcomm `.cfa`) | **implemented**, verified on a real 1.3 MB capture |
 | **YMI70 built-in "BLE_Main" secure dialect** | **recovered from the vendor app (Yale Link 2.8.0) and implemented** — Curve25519 ECDH + PBKDF2 + AES-128-ECB envelope; every captured frame passes the checksum; full handshake simulated against a fake lock |
 | Remote-unlock web server (token auth, one-time guest links, rate limit, audit log) | **implemented, 17/17 integration tests pass**, both dialects |
+| Web app in `web/` (installable PWA, Web Bluetooth from Chrome/Edge on Android or desktop): register · unlock · lock · status · encrypted backup | **implemented**, same secure dialect, pinned by the same known-answer vectors as the Python client |
 
 ### Two dialects — which one is your lock?
 
@@ -49,6 +50,8 @@ yalelink/client.py        Legacy BLE session state machine (bleak: CoreBluetooth
 yalelink/secure_client.py BLE_Main session: normal-mode handshake (EKr/EKc) + registration mode
 yale_unlock.py            CLI: scan · info · register · register-secure · status · unlock · lock
 yale_server.py            Remote-unlock HTTP server (stdlib only, both dialects)
+web/                      Installable web app (PWA): same secure dialect over Web Bluetooth,
+                          no Python needed on the phone — see web/README.md and "Web app" below
 tools/parse_hci_log.py    Android btsnoop_hci.log / .cfa → ATT frames + auto key recovery
 tools/extract_packets.py  snoop log → clean 20-byte BLE_Main packets, both directions
 tools/check_repo_hygiene.py  CI guard: fails on a real MAC, SKr, DIAG dump or key
@@ -273,6 +276,90 @@ Run the integration tests (dry-run, no lock needed):
 ./tests/test_server.sh                              # the same 17 checks as a bash + curl script (macOS/Linux)
 ```
 
+## Web app — open the door from a phone browser (`web/`)
+
+`web/` is an installable web app (a PWA) that speaks to the lock **directly
+over Bluetooth from the browser** using Web Bluetooth. It needs no Python on the
+phone, no Mac left running, no vendor cloud and no account: the browser itself
+is the client. It implements the same `secure` (BLE_Main) dialect as
+`yale_unlock.py` and is pinned by the same known-answer vectors, so the two can
+be cross-checked. It is a separate thing from the remote-unlock server above —
+that one keeps a machine within Bluetooth range and relays HTTP requests to
+the lock; this one puts the client on the phone itself.
+
+Full details (privacy, non-goals, development) are in [web/README.md](web/README.md).
+
+**Requirements**
+
+* Chrome or Edge on **Android** or **desktop**. Web Bluetooth does not exist in
+  Safari (so not on iOS) or Firefox.
+* The app must be served over **HTTPS or `localhost`** — Web Bluetooth only
+  runs in a secure context, so opening `index.html` as a `file://` URL will
+  not work.
+* A lock with the **built-in** Bluetooth module (advertised as `iRe_PK…`).
+  The older plug-in Bluetooth pack is not supported by the web app.
+* The build step needs Node.js and npm on a computer; the phone only needs the
+  browser.
+
+**Build and serve**
+
+`web/dist/` is a build artefact and is deliberately not in the repository, so
+build it yourself first:
+
+```bash
+cd web
+npm install
+npm run build                          # type-check + PWA build → web/dist/
+npx vite preview --host 127.0.0.1      # quick try on this computer: http://127.0.0.1:4173
+```
+
+To use it on a phone, publish the whole `web/dist/` folder to any static
+**HTTPS** host (GitHub Pages, a folder served by `tailscale serve`, any web
+space you control). The build uses relative paths, so it works from any
+sub-path without a rebuild. Do not serve it over plain HTTP: the browser will
+report that Web Bluetooth is unavailable.
+
+**Install it on the phone**
+
+1. Open the HTTPS URL in Chrome on the phone.
+2. Choose **Install app** on the page (the button appears when the browser
+   offers installation) or **Add to Home screen / Install app** from the
+   browser menu.
+3. Start the app from the home screen. The service worker has cached the
+   whole app, so it runs offline — nothing is downloaded at run time.
+
+**Set up the phone — two ways**
+
+**A. Register from the app** (the lock must be in registration mode): put the
+lock in registration mode the same way as for `register-secure` — hold its
+registration button until it beeps — then open the app → **Register** → follow
+the steps → pick the lock (`iRe_PK…`) in the browser's own device chooser. The
+lock issues a fresh key, which is saved in the browser's IndexedDB. Existing
+phones keep working.
+
+**B. Import the key from the Python CLI** (if you already ran
+`register-secure` on a Mac): copy the 64-hex `SKr` from
+`~/.config/yalelink/skr` and the 12-hex phone address from
+`~/.config/yalelink/phone_address`, then open the app → **Import** → paste
+both → **Save key**. The phone address must be the one the lock was registered
+with — the lock uses it to find your credential slot.
+
+**Everyday use**
+
+Open the app → **Connect** (the first time, the browser asks for the lock) →
+**Unlock** / **Lock** / **Refresh status**. The **Phones** screen asks the lock
+which phones it remembers and marks your own slot — the same reliable check
+as `yale_unlock.py phones`. If the link drops (the tab was backgrounded or
+the lock went out of range), tap **Connect** again.
+
+**Back up the key.** The key lives only in the browser's IndexedDB, so
+clearing the browser's data means re-registering the lock. **Settings** →
+**Create encrypted backup** exports the key and phone address, encrypted with
+a passphrase you choose; **Restore** reads it back on another browser.
+
+> The same rules apply as for the Python client: never publish your `SKr`,
+> phone address or a `-v` / HCI capture log, and only operate locks you own.
+
 ## Tests
 
 ```bash
@@ -280,6 +367,7 @@ Run the integration tests (dry-run, no lock needed):
 ./.venv/bin/python tests/make_sample_btsnoop.py        # HCI parser end-to-end
 ./tests/test_server.sh                                  # server integration (17) as a bash + curl script; the pytest run above covers Windows
 python tools/check_repo_hygiene.py                      # no real MAC / SKr / DIAG dump / key
+cd web && npm run test                                  # web app: known-answer vectors + fake-lock handshake, no hardware
 ```
 
 ## Credits

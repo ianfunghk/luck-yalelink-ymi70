@@ -12,6 +12,7 @@
 | macOS 藍牙 | System Settings → Bluetooth **On** |
 | YMI70 門鎖 | 內置藍牙模組，`scan` 會見到 `iRe_PK` |
 | 門鎖註冊掣 | 步驟 3 要用（實體掣，喺門鎖機身） |
+| Android 手機 + 電腦（ Node.js／npm） | 可選：用 `web/` 網頁 app 喺手機直接經藍牙開門（步驟 6）。唔需要 Mac 長期開機，但要先用電腦 build，再放到 HTTPS |
 
 第一次由 terminal 行 BLE 指令，macOS 可能會彈藍牙權限提示，撳 **允許**。
 
@@ -206,6 +207,81 @@ launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.yalelink.server.plist
 | `GET /g/<code>` | 否 | 賓客開連結即解鎖 |
 | `GET /status` | 是 | 最近 50 個事件（audit log） |
 
+## 步驟 6：用手機網頁 app（`web/`）開門
+
+前面步驟 1–5 嘅路徑要一部 Mac 長期擺喺門鎖附近。如果唔想咁做，可以用 `web/` 入面嘅網頁 app：佢同一個 `secure` 協定，但改為由**手機瀏覽器直接**經藍牙同門鎖講嘢，唔需要 Python、唔需要 server、唔需要帳戶。安裝咗之後由主畫面撳一下就開到門。
+
+> 網頁 app 同「步驟 5 遠端解鎖 server」係兩樣嘢：server 係部機留喺門鎖旁邊幫你轉發請求；網頁 app 係客戶端本身擺咗喺手機上面。兩樣可以並存，但**唔好同時**用手機 app 同另一部裝置駁去門鎖 —— 門鎖一次只接受一個 client。
+
+### 6.1 喺電腦 build
+
+`web/dist/` 係 build 產物，**唔喺 git repo 入面**（已經寫入 `.gitignore`），所以一定要自己 build：
+
+```bash
+cd web
+npm install
+npm run build          # 會先做型別檢查，再產生 web/dist/
+```
+
+預期輸出（最後幾行）：
+
+```
+✓ built in 214ms
+PWA v0.21.2
+mode      injectManifest
+precache  9 entries (63.14 KiB)
+files generated
+  dist/sw.js
+```
+
+### 6.2 放上 HTTPS
+
+Web Bluetooth 只可以喺 **HTTPS 或者 `localhost`** 上面行，直接雙擊 `index.html` 用 `file://` 開係唔會用到嘅。所以要將成個 `web/dist/` 資料夾放去任何一個 static **HTTPS** host（GitHub Pages、`tailscale serve` 一個資料夾、或者任何你控制嘅網頁空間）。Build 用嘅係相對路徑，放喺任何 sub-path 都得，唔使重新 build。**唔好用純 HTTP**，否則瀏覽器會當 Web Bluetooth 唔存在。
+
+只想喺**本機**快速試一試，可以：
+
+```bash
+npx vite preview --host 127.0.0.1      # http://127.0.0.1:4173
+```
+
+然後喺**同一部電腦**嘅 Chrome 開 `http://127.0.0.1:4173`。`localhost` 都算安全 context，但手機一定要用 HTTPS URL 先至可以安裝。
+
+### 6.3 安裝去手機
+
+1. 手機用 Chrome 開嗰個 HTTPS URL。
+2. 撳頁面上嘅 **Install app**（瀏覽器願意俾你安裝時先會出現），或者去瀏覽器選單揀 **新增至主畫面／安裝應用程式**。
+3. 之後由主畫面開個 app。Service worker 已經將成個 app 快取咗，離線都用得，執行時唔會下載任何嘢。
+
+### 6.4 設定金鑰 — 兩個方法
+
+**A. 由 app 註冊**（門鎖要先入註冊模式）
+
+1. 同步驟 3 一樣，喺門鎖機身**長按註冊掣直至「嗶」一聲**。註冊模式有時限（約 60 秒）。
+2. 喺 app 撳 **Register**，跟住畫面嘅步驟。
+3. 瀏覽器會彈出自己嘅裝置選擇器（**唔使**先喺手機設定度做系統級「配對」）。揀名為 `iRe_PK…` 嘅門鎖。
+4. 門鎖會發出一個新嘅金鑰，儲存喺瀏覽器嘅 IndexedDB。原有電話繼續用到。
+
+**B. 由 Python CLI 匯入**（如果步驟 3 已經喺 Mac 註冊咗）
+
+1. 喺 Mac 讀取 `~/.config/yalelink/skr`（64 個 hex 字元）同 `~/.config/yalelink/phone_address`（12 個 hex 字元）。
+2. 喺 app 撳 **Import**，貼上兩個值，然後撳 **Save key**。
+
+> 電話地址**一定要**係註冊當時用嗰個 —— 門鎖係用佢嚟搵你嘅 credential slot。用錯咗會連線後即刻被斷開。
+
+### 6.5 日常使用
+
+開 app → 撳 **Connect**（第一次會彈出裝置選擇器，之後會記住）→ **Unlock**／**Lock**／**Refresh status**。
+
+想確認門鎖真係有存低呢部手機，去 **Phones** 畫面撳 **Read phones from the lock**：佢會問門鎖記住邊啲電話，並標示你自己嗰格 —— 同 `yale_unlock.py phones` 一樣，係唯一可信嘅驗證方法。
+
+連線會喺 tab 被切去背景、或者門鎖離開藍牙範圍時斷開，再撳 **Connect** 就得。
+
+### 6.6 備份
+
+金鑰只係存喺瀏覽器嘅 IndexedDB，**清咗瀏覽器資料就要重新註冊**。去 **Settings** 撳 **Create encrypted backup**，用你自己揀嘅 passphrase 加密匯出金鑰同電話地址；換機時用 **Restore** 匯入返。
+
+> 同 Python 嗰條路嘅分別：金鑰唔係存喺 `~/.config/yalelink/`，而係存喺瀏覽器嘅 IndexedDB。兩邊嘅 `SKr` 可以一樣（用 Import），但請唔好將 `SKr`、電話地址或者 `-v` log 貼上網。
+
 ## 常見問題
 
 ### 掃唔到門鎖
@@ -241,6 +317,18 @@ launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.yalelink.server.plist
 ### Server 回 401 Unauthorized
 
 * Token 錯。確認 browser URL 嘅 `?token=` 或者 `YALELINK_TOKEN` 同啟動時用嘅一樣。
+
+### 網頁 app 開唔到／連唔到門鎖（步驟 6）
+
+* **`This browser does not support Web Bluetooth`**：唔係 Chromium 瀏覽器。要用 Android 或者桌面嘅 Chrome／Edge；iOS Safari 同 Firefox 都冇 Web Bluetooth。另外，個 app 一定要經 **HTTPS 或者 `localhost`** 開啟 —— 用 `file://` 或者純 HTTP 開，瀏覽器會當 Web Bluetooth 唔存在。
+* **`Device selection was cancelled`**：你喺瀏覽器嘅裝置選擇器撳咗取消，或者名單入面見唔到 `iRe_PK…`。門鎖瞓咗就唔廣播，先觸控鍵盤喚醒門鎖，再撳 **Connect**。
+* **`No key is saved on this device`**：呢個瀏覽器未有金鑰。先做 6.4 嘅 **Register** 或者 **Import**。
+* **`Save a key first (Register or Import)`**：去 **Phones** 畫面但未設定金鑰，同上。
+* **`Lock is in 3-MINUTE LOCKOUT`**：同 CLI 一樣，門鎖拒絕咗太多次 handshake。**唔好再試**，等 3 分鐘先再撳 **Connect**。
+* **`Lock could not decrypt our frames — SKr mismatch`**：匯入嘅 `SKr` 或者電話地址同門鎖存住嗰格唔夾（例如 `phone_address` 貼錯）。刪除 app 入面嘅金鑰（**Settings → Forget key on this device**），重新 **Import**，或者由頭做 **Register**。
+* **`Lock rejected authentication`** 而且係用 **Import** 匯入嘅金鑰：先喺 Mac 用 `yale_unlock.py phones` 確認門鎖真係有存低呢個電話地址。
+* **連線中途斷開**：tab 被切去背景、手機離開藍牙範圍、或者另一部裝置同一時間駁住門鎖。門鎖一次只接受一個 client；返去 app 再撳 **Connect** 就得。
+* **`Lock beacon mode … is not NORMAL (11)`**：門鎖啱啱先離開註冊模式或者做緊設定，等 20 秒再試。
 
 ### 想剷走呢部 Mac 嘅註冊
 
