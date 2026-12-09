@@ -27,6 +27,9 @@
   }
 }
 * { box-sizing: border-box; }
+/* The ``hidden`` attribute must win over any ``display`` set by a class such
+   as ``.btn { display: inline-flex }`` — the UA rule alone loses that fight. */
+[hidden] { display: none !important; }
 html, body { margin: 0; padding: 0; min-height: 100%; }
 body { background: var(--bg); color: var(--text); -webkit-tap-highlight-color: transparent; }
 #app { max-width: 480px; margin: 0 auto; padding: 16px; padding-bottom: env(safe-area-inset-bottom, 16px); }
@@ -139,7 +142,17 @@ body { background: var(--bg); color: var(--text); -webkit-tap-highlight-color: t
   font-size: 0.8rem; word-break: break-all; user-select: all;
 }
 
-#install-btn { margin: 12px 0 0; width: 100%; }
+/* Install: a full-width button on Chromium, an instruction card on iOS. */
+.install { margin: 16px 0 0; }
+.install .btn { width: 100%; }
+
+.app-footer {
+  margin: 24px 0 0;
+  text-align: center;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.app-footer .btn { margin-top: 6px; font-size: 0.85rem; min-height: 40px; padding: 8px 14px; }
 
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }

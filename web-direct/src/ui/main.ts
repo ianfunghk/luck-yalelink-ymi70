@@ -7,8 +7,9 @@
 import "./styles.css";
 import { isWebBluetoothAvailable } from "../ble";
 import { loadCredential } from "../storage";
+import { APP_VERSION, waitForUpdate } from "../version";
 import { disconnectSession } from "./session";
-import { el, type AppState, type Screen } from "./common";
+import { button, el, installState, type AppState, type InstallState, type Screen } from "./common";
 import { renderHome } from "./HomeScreen";
 import { renderRegister } from "./RegisterScreen";
 import { renderImport } from "./ImportScreen";
@@ -23,6 +24,8 @@ const state: AppState = {
 };
 
 let teardown: (() => void) | null = null;
+/** Set once the service worker has cached a build newer than this page. */
+let updateReady = false;
 
 function currentScreen(): Screen {
   const h = window.location.hash;
@@ -57,6 +60,8 @@ function render(): void {
     default:
       teardown = renderHome(root, state);
   }
+  renderInstall(root);
+  renderFooter(root);
 }
 
 async function boot(): Promise<void> {
@@ -66,27 +71,87 @@ async function boot(): Promise<void> {
     render();
   });
   render();
+  watchForUpdate();
 }
 
-// --- PWA install prompt ---------------------------------------------------
+// --- PWA install ----------------------------------------------------------
 interface BeforeInstallPromptEvent extends Event {
   prompt(): Promise<void>;
   readonly userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
 }
 let deferredPrompt: BeforeInstallPromptEvent | null = null;
+// Capture the event so the browser's own mini-infobar does not consume it.
+// iOS Safari never fires this — see installState().
 window.addEventListener("beforeinstallprompt", (e: Event) => {
   e.preventDefault();
   deferredPrompt = e as BeforeInstallPromptEvent;
-  const btn = document.getElementById("install-btn");
-  if (btn) {
-    btn.hidden = false;
-    btn.addEventListener("click", () => {
-      if (!deferredPrompt) return;
-      void deferredPrompt.prompt();
-      deferredPrompt = null;
-      (btn as HTMLButtonElement).hidden = true;
-    });
-  }
+  // The event can arrive after the first render; show the button when it does.
+  render();
 });
+
+/** Read the current environment and decide what the install UI should be. */
+function currentInstallState(): InstallState {
+  const nav = navigator as Navigator & { standalone?: boolean };
+  return installState({
+    userAgent: nav.userAgent,
+    platform: nav.platform,
+    maxTouchPoints: nav.maxTouchPoints,
+    standalone: nav.standalone,
+    standaloneDisplay: window.matchMedia("(display-mode: standalone)").matches,
+    canPrompt: deferredPrompt !== null,
+  });
+}
+
+/**
+ * Append the install UI below the screen: a button that triggers the native
+ * prompt (Chromium), or instructions for Share → Add to Home Screen (iOS).
+ * Nothing when already installed or when the browser offers no prompt.
+ */
+function renderInstall(root: HTMLElement): void {
+  const kind = currentInstallState();
+  if (kind === "chrome" && deferredPrompt) {
+    const prompt = deferredPrompt;
+    deferredPrompt = null; // one prompt per event, as the browser requires
+    const btn = button("Install app", async () => {
+      await prompt.prompt();
+      await prompt.userChoice;
+      render();
+    }, { class: "btn btn-primary" });
+    root.append(el("div", { class: "install" }, btn));
+    return;
+  }
+  if (kind === "ios") {
+    root.append(el("div", { class: "install card", role: "note" },
+      el("h2", { text: "Install on iPhone" }),
+      el("p", { text: "Tap the Share button, then choose Add to Home Screen." }),
+      el("p", { text: "Then open it from the Home Screen — it works like an app, even offline." }),
+    ));
+  }
+}
+
+// --- Version footer + service-worker update notice ------------------------
+/** Show the running build's version; offer a reload once a newer build is cached. */
+function renderFooter(root: HTMLElement): void {
+  const footer = el("footer", { class: "app-footer" });
+  if (updateReady) {
+    footer.append(button("Update available — tap to refresh", () => window.location.reload(), { class: "btn" }));
+  } else {
+    footer.append(el("span", { text: `Version ${APP_VERSION}` }));
+  }
+  root.append(footer);
+}
+
+/** Watch the service worker so the footer can offer a reload when a newer build is cached. */
+function watchForUpdate(): void {
+  if (!("serviceWorker" in navigator)) return;
+  void navigator.serviceWorker.getRegistration().then((reg) => {
+    if (!reg) return;
+    waitForUpdate(reg, () => {
+      if (updateReady) return;
+      updateReady = true;
+      render();
+    });
+  }).catch(() => { /* no worker (e.g. dev server): nothing to watch */ });
+}
 
 void boot();

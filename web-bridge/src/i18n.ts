@@ -11,6 +11,13 @@ import type { Locale } from "./settings";
 export const en = {
   "app.name": "yalelink-web-bridge",
   "app.tagline": "Open the door through your own bridge.",
+  "app.version": "Version {version}",
+  "app.update": "Update available — tap to refresh",
+
+  "install.title": "Install app",
+  "install.ios.title": "Install on iPhone",
+  "install.ios.body": "Tap the Share button, then choose Add to Home Screen.",
+  "install.ios.hint": "Then open it from the Home Screen — it works like an app, even offline.",
 
   "common.back": "Back",
   "common.save": "Save",
@@ -78,6 +85,13 @@ export type MessageKey = keyof typeof en;
 export const zh: Record<MessageKey, string> = {
   "app.name": "yalelink-web-bridge",
   "app.tagline": "經你自己的 bridge 開門。",
+  "app.version": "版本 {version}",
+  "app.update": "有新版本 —— 撳一下重新載入",
+
+  "install.title": "安裝應用程式",
+  "install.ios.title": "喺 iPhone 上安裝",
+  "install.ios.body": "撳 Share 按鈕，然後揀「加入主畫面」。",
+  "install.ios.hint": "之後由主畫面開啟 —— 佢會好似 app 咁運作，離線都用到。",
 
   "common.back": "返回",
   "common.save": "儲存",

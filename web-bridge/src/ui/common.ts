@@ -78,6 +78,44 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   return tag === "INPUT" || tag === "TEXTAREA" || target.isContentEditable;
 }
 
+// --- PWA install ----------------------------------------------------------
+/** What the install UI should show, decided by ``installState``. */
+export type InstallState = "chrome" | "ios" | "installed" | "none";
+
+/** The subset of ``navigator`` / ``window`` the install check looks at. */
+export interface InstallEnvironment {
+  userAgent: string;
+  platform: string;
+  maxTouchPoints: number;
+  /** iOS Safari only: true when launched from the Home Screen. */
+  standalone?: boolean;
+  /** ``window.matchMedia("(display-mode: standalone)")``. */
+  standaloneDisplay: boolean;
+  /** True once the browser fired ``beforeinstallprompt`` (Chromium only). */
+  canPrompt: boolean;
+}
+
+/**
+ * Decide which install UI to show.  Pure, so it is unit-tested without a DOM.
+ *
+ * * ``installed`` — launched as an app (iOS ``navigator.standalone`` or the
+ *   ``standalone`` display mode): there is nothing left to install.
+ * * ``chrome`` — the browser offered ``beforeinstallprompt``; a button can
+ *   trigger the native prompt.
+ * * ``ios`` — iPhone/iPad Safari.  It never fires ``beforeinstallprompt``:
+ *   the only way to install is Share → Add to Home Screen, so we explain that
+ *   instead of showing a button that cannot do anything.
+ * * ``none`` — any other browser without an install prompt (e.g. desktop
+ *   Safari, Firefox): use the browser menu, nothing to show.
+ */
+export function installState(env: InstallEnvironment): InstallState {
+  if (env.standalone === true || env.standaloneDisplay) return "installed";
+  if (env.canPrompt) return "chrome";
+  const isIOS = /iPhone|iPad|iPod/.test(env.userAgent)
+    || (env.platform === "MacIntel" && env.maxTouchPoints > 1); // iPadOS reports a Mac
+  return isIOS ? "ios" : "none";
+}
+
 export function formatTime(iso: string, locale: Locale): string {
   try {
     return new Date(iso).toLocaleTimeString(locale === "zh-Hant" ? "zh-HK" : "en-GB", { hour: "2-digit", minute: "2-digit" });
