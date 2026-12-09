@@ -136,7 +136,7 @@ export function normalizeCredentialInput(skrHex: string, phone: string): { skrHe
  *  envelope).  The format is versioned so the import path can tell old files
  *  from new, and the salt+IV are stored alongside the ciphertext. */
 export async function exportEncrypted(cred: StoredCredential, passphrase: string): Promise<string> {
-  if (passphrase.length < 4) throw new StorageError("Passphrase must be at least 4 characters");
+  if (passphrase.length < 8) throw new StorageError("Passphrase must be at least 8 characters");
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const key = await deriveBackupKey(passphrase, salt, 150_000);

@@ -172,13 +172,19 @@ class YaleLockClient:
 
     async def disconnect(self) -> None:
         self._disconnect_expected = True
-        if self._client is not None:
-            try:
-                await self._client.disconnect()
-            except Exception:  # noqa: BLE001
-                pass
-        self._client = None
-        self._chars = None
+        try:
+            if self._client is not None:
+                try:
+                    # ``shield``: when this task is cancelled, the underlying
+                    # disconnect still runs to completion on its own, so the
+                    # radio link is closed even as the request is abandoned.
+                    await asyncio.shield(self._client.disconnect())
+                except Exception:  # noqa: BLE001
+                    pass
+        finally:
+            # Also on cancellation: ``CancelledError`` is not an ``Exception``.
+            self._client = None
+            self._chars = None
 
     async def find_device(self, timeout: float = 10.0, service_uuid: Optional[str] = None) -> BLEDevice:
         """Scan for the lock by address, falling back to the iRevo service UUID.

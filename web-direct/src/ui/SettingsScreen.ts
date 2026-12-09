@@ -21,7 +21,7 @@ export function renderSettings(root: HTMLElement, state: AppState): () => void {
     el("div", { class: "card" },
       el("h2", { text: "Encrypted backup" }),
       el("p", { text: "The backup contains your key and phone address, encrypted with a passphrase you choose. Without a backup, clearing browser data means re-registering the lock." }),
-      el("label", { class: "field" }, el("span", { text: "Passphrase (at least 4 characters)" }), passInput),
+      el("label", { class: "field" }, el("span", { text: "Passphrase (at least 8 characters)" }), passInput),
       el("div", { class: "actions" }, backupBtn),
       backupOut,
     ),

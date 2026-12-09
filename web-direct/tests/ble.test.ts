@@ -3,7 +3,7 @@
  * lock — the same scenarios ``tests/test_secure_client_sim.py`` exercises.
  */
 import { describe, expect, it } from "vitest";
-import { Collector, HandshakeRejected, SecureLockError, YaleBleClient } from "../src/ble";
+import { Collector, HandshakeRejected, SecureLockError, YaleBleClient, webBluetoothTransportFor } from "../src/ble";
 import * as s from "../src/secure";
 import { FakeLock, FakeTransport, LOCAL_BD } from "./fake-lock";
 
@@ -180,3 +180,84 @@ describe("lock errors", () => {
 function pHex(b: Uint8Array): string {
   return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("").toUpperCase();
 }
+
+// ---------------------------------------------------------------------------
+// WebBluetoothTransport — listener bookkeeping
+// ---------------------------------------------------------------------------
+class CountingEventTarget {
+  listeners = new Map<string, Set<EventListenerOrEventListenerObject>>();
+
+  addEventListener(type: string, listener: EventListenerOrEventListenerObject): void {
+    if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+    this.listeners.get(type)!.add(listener);
+  }
+
+  removeEventListener(type: string, listener: EventListenerOrEventListenerObject): void {
+    this.listeners.get(type)?.delete(listener);
+  }
+
+  count(): number {
+    return [...this.listeners.values()].reduce((n, s) => n + s.size, 0);
+  }
+}
+
+class FakeGattServer extends CountingEventTarget {
+  connected = false;
+  service = new FakeService();
+
+  async connect(): Promise<void> {
+    this.connected = true;
+  }
+
+  disconnect(): void {
+    this.connected = false;
+  }
+
+  async getPrimaryService(): Promise<FakeService> {
+    return this.service;
+  }
+}
+
+class FakeService {
+  char = new FakeCharacteristic();
+
+  async getCharacteristic(): Promise<FakeCharacteristic> {
+    return this.char;
+  }
+}
+
+class FakeCharacteristic extends CountingEventTarget {
+  async startNotifications(): Promise<void> {}
+}
+
+function fakeDevice(): { device: BluetoothDevice & CountingEventTarget; gatt: FakeGattServer; char: FakeCharacteristic } {
+  const gatt = new FakeGattServer();
+  // The real type marks ``gatt`` read-only; the fake needs to set it once.
+  const device = new CountingEventTarget() as unknown as BluetoothDevice & CountingEventTarget;
+  Object.defineProperty(device, "gatt", { value: gatt, enumerable: true });
+  return { device, gatt, char: gatt.service.char };
+}
+
+describe("WebBluetoothTransport listeners", () => {
+  it("leaves no listeners behind after disconnect", async () => {
+    const { device, char } = fakeDevice();
+    const transport = webBluetoothTransportFor(device);
+    await transport.connect(() => {});
+    expect(char.count()).toBe(1); // characteristicvaluechanged
+    expect(device.count()).toBe(1); // gattserverdisconnected
+    await transport.disconnect();
+    expect(char.count()).toBe(0);
+    expect(device.count()).toBe(0);
+  });
+
+  it("does not accumulate listeners across reconnects", async () => {
+    const { device, char } = fakeDevice();
+    const transport = webBluetoothTransportFor(device);
+    for (let i = 0; i < 3; i++) {
+      await transport.connect(() => {});
+      await transport.disconnect();
+    }
+    expect(char.count()).toBe(0);
+    expect(device.count()).toBe(0);
+  });
+});

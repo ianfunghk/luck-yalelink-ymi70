@@ -22,17 +22,11 @@ self.addEventListener("activate", (event) => {
 });
 
 self.addEventListener("fetch", (event) => {
-  // Cache-first for same-origin GETs of the shell; everything else — above all
-  // the cross-origin API calls — is left to the browser.
+  // The precached *shell* only, cache-first.  Everything else — the bridge's
+  // API calls, guest links, any other page on this origin — goes to the
+  // network and is never stored here, so nothing that changes per request is
+  // kept, and nothing here can outlive its own cache-busting.
   const req = event.request;
   if (req.method !== "GET" || new URL(req.url).origin !== self.location.origin) return;
-  event.respondWith(
-    caches.match(req, { ignoreSearch: true }).then((hit) => hit || fetch(req).then((res) => {
-      if (res.ok) {
-        const copy = res.clone();
-        caches.open(CACHE).then((cache) => cache.put(req, copy));
-      }
-      return res;
-    })),
-  );
+  event.respondWith(caches.match(req, { ignoreSearch: true }).then((hit) => hit || fetch(req)));
 });

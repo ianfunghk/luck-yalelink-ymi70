@@ -660,3 +660,106 @@ async def test_find_device_early_exits_before_timeout(fake_scanner):
     t0 = time.monotonic()
     await client.find_device(timeout=30.0, registration=True)
     assert time.monotonic() - t0 < 5.0
+
+
+# --------------------------------------------------------------------------
+# find_device: the configured address decides, not "some lock in the right mode"
+# --------------------------------------------------------------------------
+# Synthetic, like every other fixture here (see tests/conftest.py).
+OTHER_LOCK_UUID = "1FACADE0000-0000-0000-0000-000000BB0001"
+
+
+@pytest.mark.asyncio
+async def test_find_device_ignores_another_lock_in_the_right_mode(fake_scanner):
+    """A neighbour's lock in NORMAL mode must never be returned for our address.
+
+    Before this, ``addr_match`` only decided whether an advert was worth a
+    second look; any iRevo advert in the right mode then resolved the scan, so
+    ``unlock`` could connect to the wrong door — and burn one of that lock's
+    three handshake attempts before its 3-minute lockout.
+    """
+    from tests.conftest import FakeAdv, lock_uuid
+
+    other = _FakeDev(OTHER_LOCK_UUID, name="iRe_PK_OTHER")
+    fake_scanner((other, FakeAdv(lock_uuid(0x10))))
+    client = sc.YaleSecureClient(conftest.LOCK_UUID)
+    with pytest.raises(sc.SecureLockError) as exc:
+        await client.find_device(timeout=0.05, registration=False)
+    # It names the lock it saw instead, so the user can tell a wrong
+    # YALELINK_ADDRESS from a lock that is simply not advertising.
+    assert OTHER_LOCK_UUID in str(exc.value)
+    assert conftest.LOCK_UUID in str(exc.value)
+    assert "Check YALELINK_ADDRESS" in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_find_device_prefers_the_configured_address_over_another_lock(fake_scanner):
+    """Both locks in range: the one matching the address wins, whatever the order."""
+    from tests.conftest import FakeAdv, lock_uuid
+
+    ours = _FakeDev(conftest.LOCK_UUID)
+    other = _FakeDev(OTHER_LOCK_UUID, name="iRe_PK_OTHER")
+    fake_scanner((other, FakeAdv(lock_uuid(0x10))), (ours, FakeAdv(lock_uuid(0x10))))
+    client = sc.YaleSecureClient(conftest.LOCK_UUID)
+    assert await client.find_device(registration=False) is ours
+
+
+@pytest.mark.asyncio
+async def test_find_device_without_an_address_keeps_the_first_matching_mode(fake_scanner):
+    """``scan`` and an address-less ``register-secure`` rely on the mode alone."""
+    from tests.conftest import FakeAdv, lock_uuid
+
+    dev = _FakeDev(OTHER_LOCK_UUID)
+    fake_scanner((dev, FakeAdv(lock_uuid(0x12))))
+    client = sc.YaleSecureClient(None)
+    assert await client.find_device(registration=True) is dev
+
+
+@pytest.mark.asyncio
+async def test_find_device_reports_a_right_mode_lock_at_the_wrong_address(fake_scanner):
+    """Our address never showed up, but another lock did: say which one."""
+    from tests.conftest import FakeAdv, lock_uuid
+
+    other = _FakeDev(OTHER_LOCK_UUID, name="iRe_PK_OTHER")
+    fake_scanner((other, FakeAdv(lock_uuid(0x12))))
+    client = sc.YaleSecureClient(conftest.LOCK_UUID)
+    with pytest.raises(sc.SecureLockError) as exc:
+        await client.find_device(timeout=0.05, registration=True)
+    assert OTHER_LOCK_UUID in str(exc.value)
+    assert conftest.LOCK_UUID in str(exc.value)
+
+
+# --------------------------------------------------------------------------
+# disconnect(): cancellation-safe, so an abandoned request still drops the link
+# --------------------------------------------------------------------------
+class _SlowFakeClient:
+    """Stands in for a BleakClient: records whether ``disconnect`` ran to the end."""
+
+    def __init__(self) -> None:
+        self.disconnect_calls = 0
+
+    async def disconnect(self) -> None:
+        self.disconnect_calls += 1
+        await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+async def test_disconnect_survives_cancellation():
+    """A cancelled request must still close the radio link.
+
+    ``_run`` cancels a BLE request that exceeds its timeout (M1).  Without the
+    shield that cancellation would land inside ``disconnect`` and leave the
+    link open, keeping the lock busy for the next attempt.
+    """
+    client = sc.YaleSecureClient(conftest.LOCK_UUID, skr=bytes(32))
+    fake = _SlowFakeClient()
+    client._client = fake  # type: ignore[assignment]
+    task = asyncio.ensure_future(client.disconnect())
+    await asyncio.sleep(0)  # let it start and reach the awaited disconnect
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    # The shielded call still ran to completion on its own.
+    await asyncio.sleep(0.05)
+    assert fake.disconnect_calls == 1
+    assert client._client is None

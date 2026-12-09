@@ -7,6 +7,7 @@ forms, but neither form carried the token, so every browser click returned 401.
 from __future__ import annotations
 
 import importlib
+import asyncio
 import json
 import socket
 import threading
@@ -33,6 +34,9 @@ def server(tmp_path_factory):
     import os
 
     env = {
+        # Keep a developer's real ``.env`` out of this run: the module is
+        # reloaded below and would otherwise pick up its token and dialect.
+        "YALELINK_ENV_FILE": str(work / "no-such.env"),
         "YALELINK_ADDRESS": "00:00:00:00:00:00",
         "YALELINK_KEY_FILE": str(key_file),
         "YALELINK_TOKEN": "test-token-123",
@@ -163,6 +167,24 @@ def test_guest_label_is_escaped(server):
     assert "<script>" not in body
 
 
+def test_guest_ttl_default_comes_from_the_setting(server):
+    """With no ``ttl`` in the form, the link lives for ``YALELINK_GUEST_TTL`` seconds.
+
+    The setting was read at start-up but never used: the handler fell back to
+    a hard-coded 15 minutes whatever it said.
+    """
+    import yale_server as ys
+
+    old = ys.GUEST_TTL_S
+    ys.GUEST_TTL_S = 3 * 60  # three minutes, not the old hard-coded 15
+    try:
+        status, body = _post(f"{server}/guest", "token=test-token-123&label=no-ttl")
+    finally:
+        ys.GUEST_TTL_S = old
+    assert status == 200
+    assert "expires in 3 min" in body
+
+
 def test_security_headers_present(server):
     req = urllib.request.Request(f"{server}/?token=test-token-123")
     with urllib.request.urlopen(req, timeout=5) as r:
@@ -244,6 +266,62 @@ def test_guest_link_state_helpers():
     assert gc2.code not in st.guests
 
 
+def test_guest_link_double_tap_opens_the_door_once():
+    """Two requests on the same link must not both reach the lock.
+
+    Before ``unlock_guest`` the handler peeked the code, ran the unlock, and
+    only then consumed it.  Two taps that both passed the peek queued on the
+    BLE lock and each ran a full session, so a single-use link could open the
+    door twice.  The check and the spend now happen under the same lock.
+    """
+    import asyncio
+
+    import yale_server as ys
+
+    async def run():
+        st = ys.ServerState(lock_address="", product_key="", admin_token="t")
+        st.dry_run = False
+        calls: list[str] = []
+
+        async def fake_unlock(who, *, dry_run=None):
+            calls.append(who)
+            await asyncio.sleep(0.05)  # long enough for a second tap to queue
+            return True, "unlocked", 200
+
+        st._unlock_locked = fake_unlock  # type: ignore[method-assign]
+        gc = st.new_guest(60, "x")
+        results = await asyncio.gather(st.unlock_guest(gc.code, who="a"), st.unlock_guest(gc.code, who="b"))
+        return calls, results, gc.code in st.guests
+
+    calls, results, still_there = asyncio.run(run())
+    assert len(calls) == 1, f"the lock must be driven exactly once, got {calls}"
+    assert sorted(r[2] for r in results) == [200, 410], results
+    assert still_there is False
+
+
+def test_guest_link_is_kept_when_the_unlock_fails():
+    """A failed attempt (rate limited, lock asleep) must not spend the link."""
+    import asyncio
+
+    import yale_server as ys
+
+    async def run():
+        st = ys.ServerState(lock_address="", product_key="", admin_token="t")
+
+        async def fake_unlock(who, *, dry_run=None):
+            return False, "rate limited; retry in 3s", 429
+
+        st._unlock_locked = fake_unlock  # type: ignore[method-assign]
+        gc = st.new_guest(60, "x")
+        ok, msg, status = await st.unlock_guest(gc.code, who="a")
+        return ok, msg, status, st.peek_guest(gc.code) is not None
+
+    ok, msg, status, kept = asyncio.run(run())
+    assert (ok, status) == (False, 429)
+    assert "rate limited" in msg
+    assert kept is True
+
+
 def test_ble_wait_is_bounded(server):
     """A BLE coroutine that never returns must not pin the handler thread.
 
@@ -270,6 +348,21 @@ def test_ble_wait_is_bounded(server):
     assert status == 504
     assert "still busy" in msg
 
+    # M1: the abandoned coroutine is cancelled, not left running on the loop
+    # for its full 30 s, holding whatever it holds (a BLE client and its
+    # radio link, a place in ``ble_lock``).  ``asyncio.all_tasks`` must run on
+    # the loop's own thread, so ask the loop rather than reading it from here.
+    def abandoned_still_running() -> bool:
+        async def check() -> bool:
+            return any("hang" in repr(t.get_coro()) for t in asyncio.all_tasks() if t is not asyncio.current_task())
+
+        return asyncio.run_coroutine_threadsafe(check(), ys.LOOP).result(2)
+
+    deadline = time.monotonic() + 2.0
+    while abandoned_still_running():
+        assert time.monotonic() < deadline, "the abandoned coroutine is still running"
+        time.sleep(0.01)
+
 
 # --------------------------------------------------------------------------
 # JSON API (web-bridge) — dry-run, so these only pin the HTTP contract.
@@ -286,6 +379,19 @@ def test_api_health_needs_no_token(server):
     assert data["server"] == "yalelink-bridge"
     assert data["key_mode"] == "server"
     assert "token" not in body.lower()
+
+
+def test_non_ascii_token_is_a_401_not_a_500(server):
+    """A ``Bearer`` header that is not ASCII must be rejected, not crash the handler.
+
+    ``hmac.compare_digest`` only accepts equal-type ASCII-only strings; a
+    non-ASCII header used to raise ``TypeError`` inside ``_token_ok`` and turn
+    into a 500 by way of the generic exception handler.
+    """
+    status, body = _get(f"{server}/api/status", headers={"Authorization": "Bearer t\u00f6ken"})
+    assert status == 401, body
+    # Nothing leaked: a rejection looks the same whatever the header held.
+    assert "Traceback" not in body
 
 
 def test_api_status_requires_the_bearer_header(server):

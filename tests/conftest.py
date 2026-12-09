@@ -14,6 +14,25 @@ import asyncio
 import pytest
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _no_real_dotenv(tmp_path_factory) -> None:
+    """Keep a developer's real ``.env`` and shell out of the whole test run.
+
+    ``yale_server`` calls ``load_dotenv()`` when it is imported, and that writes
+    every key from ``<repo>/.env`` into ``os.environ``.  Whichever test module
+    is imported first therefore decides the environment for the rest of the
+    run: a real token, address and dialect then leak into later tests and into
+    the child processes the server tests start, which build their environment
+    from ``os.environ``.  Pointing the reader at a file that does not exist
+    makes the run depend only on what each test sets itself.
+    """
+    import os
+
+    for name in [n for n in os.environ if n.startswith("YALELINK_")]:
+        os.environ.pop(name, None)
+    os.environ["YALELINK_ENV_FILE"] = str(tmp_path_factory.mktemp("no-dotenv") / "no-such.env")
+
+
 # --- synthetic identifiers used by every test fixture ----------------------
 # These are made-up values.  Real lock / phone addresses must never be
 # committed: a MAC is a permanent hardware identifier and, combined with the

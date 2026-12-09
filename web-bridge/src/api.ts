@@ -7,7 +7,7 @@
  * ``kind`` the UI can translate.
  */
 
-export type ErrorKind = "network" | "timeout" | "unauthorized" | "rate" | "lock" | "server" | "cors";
+export type ErrorKind = "network" | "timeout" | "unauthorized" | "rate" | "lock" | "jam" | "server" | "cors";
 
 export class BridgeApiError extends Error {
   constructor(
@@ -80,9 +80,11 @@ async function readError(res: Response): Promise<{ message: string; retryAfter: 
   return { message, retryAfter };
 }
 
-function kindFor(status: number): ErrorKind {
+/** Classify a failed response by its status (and, for a jam, its message). */
+function kindFor(status: number, message: string): ErrorKind {
   if (status === 401) return "unauthorized";
   if (status === 429) return "rate";
+  if (status === 502 && /did not move/i.test(message)) return "jam";
   if (status === 502 || status === 504) return "lock";
   return "server";
 }
@@ -92,7 +94,7 @@ export async function health(endpoint: string): Promise<Health> {
   const res = await request(join(endpoint, "/api/health"), { method: "GET" }, HEALTH_TIMEOUT_MS);
   if (!res.ok) {
     const { message } = await readError(res);
-    throw new BridgeApiError(kindFor(res.status), message, res.status);
+    throw new BridgeApiError(kindFor(res.status, message), message, res.status);
   }
   let body: unknown;
   try {
@@ -115,7 +117,7 @@ export async function lockStatus(endpoint: string, token: string): Promise<LockS
   );
   if (!res.ok) {
     const { message, retryAfter } = await readError(res);
-    throw new BridgeApiError(kindFor(res.status), message, res.status, retryAfter);
+    throw new BridgeApiError(kindFor(res.status, message), message, res.status, retryAfter);
   }
   return (await res.json()) as LockState;
 }
@@ -136,7 +138,7 @@ async function setState(endpoint: string, token: string, locked: boolean): Promi
   );
   if (!res.ok) {
     const { message, retryAfter } = await readError(res);
-    throw new BridgeApiError(kindFor(res.status), message, res.status, retryAfter);
+    throw new BridgeApiError(kindFor(res.status, message), message, res.status, retryAfter);
   }
   const body = (await res.json()) as LockState;
   if (body.ok !== true) {

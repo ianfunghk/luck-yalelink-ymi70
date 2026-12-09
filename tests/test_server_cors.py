@@ -45,6 +45,9 @@ def cors_server(tmp_path_factory):
     key_file = work / "key"
     key_file.write_text("EF58FCCE6B9A0000\n")
     env = {
+        # Keep a developer's real ``.env`` out of this run: the module is
+        # reloaded below and would otherwise pick up its token and dialect.
+        "YALELINK_ENV_FILE": str(work / "no-such.env"),
         "YALELINK_ADDRESS": "00:00:00:00:00:00",
         "YALELINK_KEY_FILE": str(key_file),
         "YALELINK_TOKEN": TOKEN,

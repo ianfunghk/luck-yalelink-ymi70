@@ -98,9 +98,14 @@ describe("lockStatus / unlock / lock", () => {
     await expect(unlock(EP, TOKEN)).rejects.toMatchObject({ kind: "rate", retryAfter: null });
   });
 
-  it("maps 502 → lock (bolt did not move)", async () => {
+  it("maps a jammed bolt (502 'did not move') → jam", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse(502, { ok: false, error: "command ACKed but the bolt did not move" })));
-    await expect(unlock(EP, TOKEN)).rejects.toMatchObject({ kind: "lock", status: 502 });
+    await expect(unlock(EP, TOKEN)).rejects.toMatchObject({ kind: "jam", status: 502 });
+  });
+
+  it("a 502 that is not a jam is still 'lock' (the lock answered, but wrongly)", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse(502, { ok: false, error: "lock rejected authentication (SKr no longer valid — re-register)" })));
+    await expect(lock(EP, TOKEN)).rejects.toMatchObject({ kind: "lock", status: 502 });
   });
 
   it("maps 504 → lock (timeout on the server side)", async () => {

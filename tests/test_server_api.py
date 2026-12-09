@@ -166,6 +166,26 @@ async def test_rejected_authentication_is_a_502(rig: Rig, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_failed_attempt_also_starts_the_rate_window(rig: Rig):
+    """A rejected handshake counts toward the limiter, like a successful one.
+
+    Before this ``last_unlock`` was stamped only on success, so a lock that
+    rejected the key could be re-tried with no limit — and every rejected
+    handshake feeds the lock's 3-minute lockout.
+    """
+    rig.state.skr = bytes(32)  # wrong key: every attempt fails
+    sessions_before = len(rig.clients)
+    result, msg, status = await rig.state.set_state(False)
+    assert status == 502
+    # The window is the module default (20 s) and we are well inside it.
+    result, msg, status = await rig.state.set_state(False)
+    assert status == 429, (result, msg, status)
+    assert "rate limited" in msg
+    # Exactly one BLE session was opened: the second attempt never reached the lock.
+    assert len(rig.clients) == sessions_before + 1
+
+
+@pytest.mark.asyncio
 async def test_rate_limit_applies_to_lock_and_unlock(rig: Rig, monkeypatch):
     monkeypatch.setattr(ys, "RATE_LIMIT_S", 1000.0)
     rig.state.last_unlock = time.time()

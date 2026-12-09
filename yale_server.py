@@ -230,6 +230,28 @@ class ServerState:
         async with self.ble_lock:
             return await self._unlock_locked(who, dry_run=dry_run)
 
+    async def unlock_guest(self, code: str, who: str) -> tuple[bool, str, int]:
+        """Unlock with a guest link; the code is checked and spent under ``ble_lock``.
+
+        The check and the unlock must be one step.  A peek in the HTTP handler
+        followed by a later ``consume`` let two requests carrying the same link
+        both pass the peek, queue on the lock, and both open the door; the
+        second ``consume`` then only decided who got the credit.  Here the
+        second request finds the code already gone and answers 410 without
+        touching the lock.
+        """
+        async with self.ble_lock:
+            if self.peek_guest(code) is None:
+                return False, "link invalid or already used", HTTPStatus.GONE
+            ok, msg, status = await self._unlock_locked(who)
+            # Only a successful unlock spends the link: a visitor who was rate
+            # limited, or whose lock was asleep, keeps it and can tap again.
+            if ok and not self.consume_guest(code):
+                # Spent by a request that peeked it before this method existed;
+                # do not claim the unlock as this link's doing twice.
+                self.log_event("guest_double_use_blocked", who=who)
+            return ok, msg, status
+
     async def _unlock_locked(self, who: str, *, dry_run: Optional[bool] = None) -> tuple[bool, str, int]:
         """The body of :meth:`unlock`; the caller holds ``ble_lock``."""
         since = time.time() - self.last_unlock
@@ -353,8 +375,10 @@ class ServerState:
                 return after, "ok"
 
             result = await self._secure_session(move, who, kind)
-            if result[2] == HTTPStatus.OK:
-                self.last_unlock = time.time()
+            # Stamp on every outcome, not only on success: a rejected handshake
+            # feeds the lock's 3-minute lockout just like an unlock, so failed
+            # attempts must open the rate window too.
+            self.last_unlock = time.time()
             return result
 
     async def _unlock_legacy(self, who: str) -> tuple[bool, str, int]:
@@ -366,7 +390,6 @@ class ServerState:
             before = await client.get_lock_status()
             ok = await client.unlock()
             after = await client.get_lock_status()
-            self.last_unlock = time.time()
             self.log_event("unlock", who=who, before=before, after=after)
             return (ok and after is False), ("unlocked" if after is False else "sent but state unknown"), HTTPStatus.OK
         except LockBusyError as exc:
@@ -379,6 +402,10 @@ class ServerState:
             self.log_event("unlock_failed", who=who, error="timeout")
             return False, "lock did not respond (out of range or busy)", HTTPStatus.GATEWAY_TIMEOUT
         finally:
+            # A rejected handshake counts toward the limiter exactly like a
+            # successful one: every failed attempt feeds the lock's 3-minute
+            # lockout, so they must not be retryable without a pause.
+            self.last_unlock = time.time()
             await client.disconnect()
 
     async def _unlock_secure(self, who: str) -> tuple[bool, str, int]:
@@ -398,7 +425,6 @@ class ServerState:
             # between still answers the old state.  Poll until it flips.
             moved = await client.set_lock_state(False)
             after = await client.get_lock_status()
-            self.last_unlock = time.time()
             self.log_event("unlock", who=who, before=before, after=after, moved=moved)
             if not moved:
                 return False, "command ACKed but the bolt did not move", HTTPStatus.BAD_GATEWAY
@@ -495,7 +521,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _token_ok(self, token: str) -> bool:
         assert STATE is not None
-        return bool(token) and hmac.compare_digest(token, STATE.admin_token)
+        # Compare bytes: ``compare_digest`` refuses non-ASCII ``str`` with a
+        # ``TypeError`` (which would turn a bad header into a 500) but takes
+        # any ``bytes``.
+        return bool(token) and hmac.compare_digest(token.encode("utf-8"), STATE.admin_token.encode("utf-8"))
 
     def _authorized(self) -> bool:
         """Admin token from the ``Authorization`` header or ``?token=``."""
@@ -517,8 +546,11 @@ class Handler(BaseHTTPRequestHandler):
             # ``concurrent.futures.TimeoutError`` is a *different* class from the
             # builtin TimeoutError until Python 3.11, so the builtin would not
             # catch it on 3.9/3.10.
-            # The coroutine keeps running on the loop (it may still finish and
-            # open the door); we only stop *waiting* for it.
+            # The coroutine is cancelled instead of being left running on the
+            # loop for as long as it takes the lock to finish, during which it
+            # would keep holding a BLE client and its radio link.  The door may
+            # still have opened, but the session is torn down here.
+            fut.cancel()
             log.error("BLE request exceeded %.0fs; abandoning the wait", BLE_REQUEST_TIMEOUT)
             return False, f"lock still busy after {BLE_REQUEST_TIMEOUT:.0f}s", HTTPStatus.GATEWAY_TIMEOUT
 
@@ -593,8 +625,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(HTTPStatus.GONE, _html("<h2 class='err'>Link invalid or already used</h2>"))
                 return
             who = f"guest:{gc.label or code[:6]}"
-            ok, msg, status = self._run(STATE.unlock(who=who))
-            if not ok:
+            # The code is checked again *and* spent inside ``unlock_guest``,
+            # under the BLE lock, so two taps on the same link cannot both open
+            # the door (see ServerState.unlock_guest).
+            ok, msg, status = self._run(STATE.unlock_guest(code, who=who))
+            if not ok and status != HTTPStatus.GONE:
                 # Refund: the door did not open (rate limited, lock asleep, auth
                 # rejected), so the visitor at the door keeps the link and can
                 # retry.  Only a successful unlock spends it.
@@ -602,13 +637,10 @@ class Handler(BaseHTTPRequestHandler):
                     STATE.log_event("guest_rate_limited", who=who)
                 else:
                     STATE.log_event("guest_failed_link_kept", who=who, status=int(status))
-            elif not STATE.consume_guest(code):
-                # Someone else spent it between our peek and now; do not claim
-                # the unlock as this link's doing twice.
-                STATE.log_event("guest_double_use_blocked", who=who)
             cls = "ok" if ok else "err"
+            heading = "Link invalid or already used" if status == HTTPStatus.GONE else ("Door unlocked" if ok else "Failed")
             self._send(status, _html(
-                f"<h2 class='{cls}'>{'Door unlocked' if ok else 'Failed'}</h2>"
+                f"<h2 class='{cls}'>{heading}</h2>"
                 f"<p>{html.escape(msg)}</p>"))
             return
         if path == "/status":
@@ -687,11 +719,13 @@ class Handler(BaseHTTPRequestHandler):
                 f"<p>{html.escape(msg)}</p>"))
             return
         if path == "/guest":
-            ttl_min = 15
+            # ``YALELINK_GUEST_TTL`` (seconds) is the default when the form sends
+            # no ``ttl``; 15 min if it is unset or unparsable.
+            default_ttl_min = GUEST_TTL_S // 60 if GUEST_TTL_S > 0 else 15
             try:
-                ttl_min = int((form.get("ttl") or ["15"])[0])
+                ttl_min = int((form.get("ttl") or [str(default_ttl_min)])[0])
             except ValueError:
-                pass
+                ttl_min = default_ttl_min
             ttl_min = max(1, min(ttl_min, 24 * 60))
             # The label is rendered in the audit log and the guest page: drop
             # control characters and keep it short.
@@ -720,6 +754,13 @@ async def serve() -> None:
     if not TOKEN:
         print("[!] YALELINK_TOKEN not set. Generate one with:\n    python3 -c 'import secrets;print(secrets.token_urlsafe(32))'\n"
               "    export YALELINK_TOKEN=<that value>\n", file=sys.stderr)
+        sys.exit(2)
+    if TOKEN == "change-me":
+        # The value shipped in ``.env.example`` and the README: public, so a
+        # server that accepted it would be open to anyone who has read them.
+        print("[!] YALELINK_TOKEN is still the placeholder 'change-me'. Set your own with:\n"
+              "    python3 -c 'import secrets;print(secrets.token_urlsafe(32))'\n"
+              "    # then put that value in .env as YALELINK_TOKEN=<value>\n", file=sys.stderr)
         sys.exit(2)
     if DIALECT not in ("legacy", "secure"):
         print(f"[!] YALELINK_DIALECT must be 'legacy' or 'secure' (got {DIALECT!r}).", file=sys.stderr)

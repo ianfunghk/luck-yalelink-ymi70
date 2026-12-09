@@ -17,6 +17,9 @@ WORK="$(mktemp -d)"
 trap '{ kill ${SRV:-} 2>/dev/null; wait ${SRV:-} 2>/dev/null; } ; rm -rf "$WORK"' EXIT
 
 export PYTHONDONTWRITEBYTECODE=1
+# Do not read a developer's real ``.env``: this script must depend only on the
+# variables it exports below (the pytest twin does the same).
+export YALELINK_ENV_FILE="$WORK/no-such.env"
 export YALELINK_ADDRESS="00:00:00:00:00:00"
 export YALELINK_KEY_FILE="$WORK/test-key"
 export YALELINK_TOKEN="test-token-$(date +%s)"

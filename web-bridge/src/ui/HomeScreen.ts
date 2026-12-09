@@ -59,6 +59,7 @@ export function renderHome(root: HTMLElement, state: AppState): () => void {
         case "rate":
           return err.retryAfter !== null ? tr("err.rate", { n: err.retryAfter }) : tr("err.rate.unknown");
         case "lock": return tr("err.lock");
+        case "jam": return tr("err.jam");
         case "timeout": return tr("err.timeout");
         case "cors": return tr("settings.forbidden.title");
         case "server": return tr("err.server", { msg: err.message });

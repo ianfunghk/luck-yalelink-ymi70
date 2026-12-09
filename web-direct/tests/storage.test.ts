@@ -115,7 +115,10 @@ describe("encrypted backup", () => {
   });
 
   it("rejects a passphrase that is too short at export", async () => {
-    await expect(exportEncrypted(sample(), "abc")).rejects.toThrow(/at least 4/);
+    await expect(exportEncrypted(sample(), "abc")).rejects.toThrow(/at least 8/);
+    // Seven is still too short; eight is the first accepted length.
+    await expect(exportEncrypted(sample(), "1234567")).rejects.toThrow(/at least 8/);
+    await expect(exportEncrypted(sample(), "12345678")).resolves.toBeTruthy();
   });
 
   it("rejects a truncated backup", async () => {

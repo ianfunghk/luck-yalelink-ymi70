@@ -42,9 +42,17 @@ def _free_port() -> int:
 
 
 def _env(key_file: Path, port: int) -> dict[str, str]:
-    """The variables ``tests/test_server.sh`` exports, for a child process."""
+    """The variables ``tests/test_server.sh`` exports, for a child process.
+
+    ``YALELINK_ENV_FILE`` points at a file that does not exist on purpose:
+    without it the child would read a developer's real ``.env`` in the repo
+    root, and the "refuses to start" tests would then run against that
+    file's token, address and dialect instead of the environment built here.
+    The dotenv test below overrides this with its own file.
+    """
     return {
         **os.environ,
+        "YALELINK_ENV_FILE": str(key_file.parent / "no-such.env"),
         "PYTHONDONTWRITEBYTECODE": "1",
         "YALELINK_ADDRESS": "00:00:00:00:00:00",
         "YALELINK_KEY_FILE": str(key_file),
@@ -185,6 +193,24 @@ def test_server_refuses_to_start_without_a_token(tmp_path: Path) -> None:
     proc = _run_to_exit(env)
     assert proc.returncode == 2, proc.stdout
     assert "YALELINK_TOKEN not set" in proc.stderr
+
+
+def test_server_refuses_to_start_with_the_placeholder_token(tmp_path: Path) -> None:
+    """``change-me`` is the example value; it must never be served with.
+
+    It is public (it ships in ``.env.example`` and the README), so a server that
+    accepted it would be open to anyone who has read the docs.  The key file is
+    written so the earlier "key file not found" check passes and this exit
+    code can only come from the token.
+    """
+    key_file = tmp_path / "key"
+    key_file.write_text("EF58FCCE6B9A0000\n", encoding="utf-8")
+    env = _env(key_file, _free_port())
+    env["YALELINK_TOKEN"] = "change-me"
+    proc = _run_to_exit(env)
+    assert proc.returncode == 2, proc.stdout
+    assert "change-me" in proc.stderr
+    assert "YALELINK_TOKEN" in proc.stderr
 
 
 def test_server_refuses_to_start_without_the_key_file(tmp_path: Path) -> None:

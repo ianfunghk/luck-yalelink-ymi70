@@ -103,6 +103,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A guest link could open the door more than once.** The link's code was
+  checked when the request arrived and spent only after the unlock finished,
+  so two quick taps on the same link could both pass the check and each run a
+  full unlock. The code is now checked *and* spent under the Bluetooth lock
+  (`ServerState.unlock_guest`), so the second tap is answered with `410`
+  without touching the lock. A failed attempt still keeps the link.
+- **The server could connect to the wrong lock.** With an address configured,
+  `scan`/`unlock`/`register-secure` matched *any* nearby lock that was
+  advertising in the right mode, so a neighbour's lock in range could be
+  connected to instead of the configured one (and a rejected handshake counts
+  toward that lock's 3-minute lockout). The configured address now has to match;
+  when another lock was seen instead, the error names its address and reminds
+  that `YALELINK_ADDRESS` must be exactly what `scan` prints on this machine.
+- **Failed unlock attempts now count toward the rate limit.** `last_unlock`
+  was stamped only on success, so a lock that rejected the key (or timed out)
+  could be retried with no limit, feeding the lock's lockout on every try. Every
+  attempt that reaches the radio now opens the rate window; status reads stay
+  unlimited.
+- **`.env` permissions.** On POSIX, a group/other-readable `.env` (the usual
+  result of `cp .env.example .env`) is tightened to `0600` when it is loaded,
+  with a one-line notice, like the key files already were.
+- **A non-ASCII bearer token answered 500** (an unhandled `TypeError` from
+  `hmac.compare_digest`); it is now a normal `401`.
+- **The server refuses to start with the placeholder token** `change-me`
+  (exit 2 with a hint), which is public in `.env.example` and the README.
+- **A BLE request that exceeded its timeout kept running.** The abandoned
+  coroutine stayed on the event loop holding a BLE client and its radio link
+  until it finished on its own; it is now cancelled, and both clients' `disconnect()`
+  is cancellation-safe so the link is still closed.
+- **`YALELINK_GUEST_TTL` was read but never used**: a guest link always
+  defaulted to 15 minutes. The setting (seconds) is now the default when the
+  form sends no `ttl`, and is documented in `.env.example`.
+- **Bridge app (`web-bridge`)**: a jammed bolt (`502` "the bolt did not move")
+  was reported as "the lock did not respond — is the bridge in range?", which
+  is wrong for a jam. It now has its own message (`err.jam`, English and 繁體中文).
+  The service worker now serves the pre-cached app shell only and no longer
+  stores other same-origin pages (guest links, API answers) in its cache.
+- **Web Bluetooth app (`web-direct`)**: event listeners on the Bluetooth
+  device and characteristic were never removed on `disconnect()` (a fresh
+  anonymous function was passed to `removeEventListener`), so they piled up on
+  every reconnect and each notification was handled once per past connection.
+  The backup passphrase minimum is now 8 characters (was 4). Backups made
+  under the old minimum can still be imported.
+- **Tests no longer depend on a developer's real `.env`.** `yale_server` loads
+  `<repo>/.env` when it is imported, so whichever test module was imported
+  first leaked the real token, address and dialect into the rest of the run,
+  including into the child processes the server tests start. The test run now
+  points the settings reader at a file that does not exist.
 - On Windows, a rejected oversized request body (413) could reach the client
   as an aborted connection (`WinError 10053`) instead of the 413: the server
   closed while the unread body was still in flight. It now half-closes and

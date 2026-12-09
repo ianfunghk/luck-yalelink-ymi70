@@ -384,13 +384,19 @@ class YaleSecureClient:
 
     async def disconnect(self) -> None:
         self._expect_disconnect = True
-        if self._client is not None:
-            try:
-                await self._client.disconnect()
-            except Exception:  # noqa: BLE001
-                pass
-        self._client = None
-        self._char = None
+        try:
+            if self._client is not None:
+                try:
+                    # ``shield``: when this task is cancelled, the underlying
+                    # disconnect still runs to completion on its own, so the
+                    # radio link is closed even as the request is abandoned.
+                    await asyncio.shield(self._client.disconnect())
+                except Exception:  # noqa: BLE001
+                    pass
+        finally:
+            # Also on cancellation: ``CancelledError`` is not an ``Exception``.
+            self._client = None
+            self._char = None
 
     @staticmethod
     def _find_char(client: BleakClient) -> BleakGATTCharacteristic:
@@ -418,13 +424,23 @@ class YaleSecureClient:
         hit: asyncio.Future = loop.create_future()
         seen_lock: dict[str, object] = {}
         seen_count = {"n": 0}
+        # A lock that is in the *right* mode but at another address.  With an
+        # address configured it is never connected to (the SKr would not fit,
+        # and the rejected handshake counts toward that lock's 3-minute
+        # lockout); it is kept only so the timeout error can name it.
+        other_locks: dict[str, tuple[s.AdvertisingData, object]] = {}
 
         def _on_adv(d: BLEDevice, adv) -> None:
             seen_count["n"] += 1
             advt = self._advt_from_adv(adv)
             name_ire = (d.name or "").upper().startswith("IRE_PK")
             addr_match = bool(target) and "".join(c for c in d.address.lower() if c.isalnum()) == target
-            if not (addr_match or advt is not None or name_ire):
+            if target and not addr_match:
+                # Not the configured lock.  Nothing here may resolve ``hit``.
+                if advt is not None and (advt.is_normal_mode or advt.is_registration_mode):
+                    other_locks.setdefault(d.address, (advt, adv.rssi))
+                return
+            if not (advt is not None or name_ire):
                 return
             if advt is None:
                 log.info("Scan saw %s (%s) rssi=%s but no iRevo UUID in its advert", d.name or "?", d.address, adv.rssi)
@@ -456,6 +472,17 @@ class YaleSecureClient:
             # advert flips to 12 within a second or two.
             return await asyncio.wait_for(hit, timeout)
         except asyncio.TimeoutError:
+            if other_locks:
+                # The configured lock never advertised, but a neighbour's did.
+                # Name it: this is what a wrong YALELINK_ADDRESS looks like.
+                addr, (advt, rssi) = next(iter(other_locks.items()))
+                want = "REGISTRATION mode=12" if registration else "NORMAL mode=10"
+                raise SecureLockError(
+                    f"No lock with address {self.address} ({want}) was seen, but another iRevo lock is "
+                    f"advertising mode={advt.mode:02X} (address={addr} bd={advt.bd_address} rssi={rssi}). "
+                    "Check YALELINK_ADDRESS / --address: it must be exactly what `yale_unlock.py scan` "
+                    "prints on this machine (a CoreBluetooth UUID on macOS, a MAC address elsewhere)."
+                ) from None
             if "decoded" in seen_lock:
                 advt, rssi = seen_lock["decoded"]  # type: ignore[misc]
                 if registration:

@@ -112,6 +112,10 @@ export function webBluetoothTransportFor(device: BluetoothDevice): WebBluetoothT
 export class WebBluetoothTransport implements BleTransport {
   private char: BluetoothRemoteGATTCharacteristic | null = null;
   private onDisconnect: (() => void) | null = null;
+  // Kept as fields so ``disconnect()`` can remove the very functions that were
+  // registered: ``removeEventListener`` only works on the same reference.
+  private onValueChanged: ((ev: Event) => void) | null = null;
+  private onServerDisconnected: (() => void) | null = null;
 
   constructor(private readonly device: BluetoothDevice) {}
 
@@ -127,12 +131,14 @@ export class WebBluetoothTransport implements BleTransport {
     const service = await server.getPrimaryService(BLE_MAIN_SERVICE_UUID);
     const char = await service.getCharacteristic(BLE_MAIN_CHAR_UUID);
     this.char = char;
-    this.device.addEventListener("gattserverdisconnected", () => this.onDisconnect?.());
+    this.onServerDisconnected = () => this.onDisconnect?.();
+    this.device.addEventListener("gattserverdisconnected", this.onServerDisconnected);
     await char.startNotifications();
-    char.addEventListener("characteristicvaluechanged", (ev) => {
+    this.onValueChanged = (ev) => {
       const value = (ev.target as BluetoothRemoteGATTCharacteristic).value;
       if (value) onNotify(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
-    });
+    };
+    char.addEventListener("characteristicvaluechanged", this.onValueChanged);
   }
 
   async write(data: Uint8Array): Promise<void> {
@@ -142,11 +148,14 @@ export class WebBluetoothTransport implements BleTransport {
 
   async disconnect(): Promise<void> {
     try {
-      this.char?.removeEventListener("characteristicvaluechanged", () => {});
+      if (this.char && this.onValueChanged) this.char.removeEventListener("characteristicvaluechanged", this.onValueChanged);
+      if (this.onServerDisconnected) this.device.removeEventListener("gattserverdisconnected", this.onServerDisconnected);
       if (this.device.gatt?.connected) this.device.gatt.disconnect();
     } catch {
       /* closing must never throw */
     }
+    this.onValueChanged = null;
+    this.onServerDisconnected = null;
     this.char = null;
   }
 }
