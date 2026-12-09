@@ -1,12 +1,12 @@
-# Interoperability necessity — `web/`
+# Interoperability necessity — `web-direct/`
 
 This note records, item by item, **why each piece of protocol information in
-`web/` is necessary** for a compatible lock to interoperate with a browser, and
+`web-direct/` is necessary** for a compatible lock to interoperate with a browser, and
 confirms what is **not** included. It exists so that the scope of the protocol
 description can be checked against the principle of taking only what
 interoperability requires.
 
-Scope: this file covers the TypeScript implementation under `web/` only. The
+Scope: this file covers the TypeScript implementation under `web-direct/` only. The
 Python implementation has its own record at the repository root.
 
 ## What the lock's radio interface requires
@@ -38,7 +38,7 @@ Python implementation has its own record at the repository root.
 
 ## What is not here
 
-`web/` contains **none** of the following, and contributions adding them will
+`web-direct/` contains **none** of the following, and contributions adding them will
 not be accepted:
 
 * vendor application binaries, decompiled or disassembled code, smali, dex;

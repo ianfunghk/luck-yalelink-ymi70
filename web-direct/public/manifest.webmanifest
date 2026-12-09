@@ -1,7 +1,7 @@
 {
-  "name": "yalelink-web",
-  "short_name": "yalelink-web",
-  "description": "Local Bluetooth control for YMI70-series locks — no vendor cloud, no account.",
+  "name": "yalelink-web-direct",
+  "short_name": "yalelink-web-direct",
+  "description": "Local Bluetooth control for YMI70-series locks from a desktop browser — no vendor cloud, no account.",
   "id": "./",
   "start_url": "./",
   "scope": "./",

@@ -1,5 +1,5 @@
 /**
- * yalelink-web service worker — a tiny, dependency-free precache.
+ * yalelink-web-direct service worker — a tiny, dependency-free precache.
  *
  * The app is fully self-contained (Bluetooth only, no network), so the whole
  * shell can be cached up front and served from the cache when offline.

@@ -1,7 +1,7 @@
 /**
  * Generate the PWA icons (192 / 512 / maskable / apple-touch) as PNGs.
  *
- * Run:  node tools/gen-icons.mjs   (from web/)
+ * Run:  node tools/gen-icons.mjs   (from web-direct/)
  *
  * Keeps the repo free of binary blobs checked in by hand: the icons are
  * reproducible from this script.  A plain lock glyph on a blue rounded tile,

@@ -1,9 +1,14 @@
-# yalelink-web
+# yalelink-web-direct
 
 An installable web app (PWA) that operates a compatible lock **directly over
-Bluetooth Low Energy** from a Chromium-based browser on Android or desktop.
+Bluetooth Low Energy** from a Chromium-based browser on a **desktop** computer.
 It uses Web Bluetooth, needs no vendor cloud, no account and no server, and is
 free and non-commercial.
+
+> **Name.** *web* because it runs in the browser; *direct* because the browser
+> itself talks to the lock over Bluetooth — no machine in between. A
+> *web-bridge* variant (a Mac/PC within Bluetooth range relaying to your
+> phone) is planned as a separate project — see "Roadmap" below.
 
 相容於 Yale Link 系列門鎖（Yale 為 ASSA ABLOY 旗下品牌，本專案與其無任何關聯、未獲認可或贊助）。
 
@@ -60,9 +65,34 @@ continue to work on the lock itself. Affected models cannot be migrated to the
 Yale Home app. This project is one way to keep Bluetooth access; it is not an
 official migration path.
 
+## Platform support
+
+| Platform | State |
+|---|---|
+| Chrome / Edge on **desktop** (macOS, Windows, Linux) | **Supported** |
+| Android **12 or newer** | **Not supported** — see below |
+| Android 11 or older | Untested; may work (the Android 12 restriction does not apply) |
+| iOS Safari, Firefox | Not possible — no Web Bluetooth API |
+
+**Why Android 12+ does not work.** From Android 12 onward, Chrome declares the
+`BLUETOOTH_SCAN` permission with the `neverForLocation` flag. Android then
+filters every advertisement that matches its iBeacon/Eddystone denylist out of
+Chrome's scan results — and this lock's advertisement (`iRe_PK…`) is caught by
+that filter. The lock therefore **never appears in the browser's device
+chooser**, even though it is visible in Android's own Bluetooth settings and in
+apps such as nRF Connect. There is currently no way for a web page to bypass
+this (Chromium issues [1296054](https://crbug.com/1296054) and
+[1324831](https://crbug.com/1324831)). It is an OS/browser limitation, not a
+bug in this app, and it is the reason the bridge variant exists on the roadmap.
+
+If you need to open the door from an Android 12+ phone today, use the
+remote-unlock server (`yale_server.py`, see the repository README) with a
+Mac/PC left within Bluetooth range.
+
 ## Requirements
 
-* Chrome or Edge on **Android** or **desktop** (Web Bluetooth is required).
+* Chrome or Edge on **desktop** (Web Bluetooth is required). See "Platform
+  support" above for Android.
 * The app must be served over **HTTPS or `localhost`** — Web Bluetooth needs a
   secure context and a `file://` URL will not work.
 * iOS Safari has no Web Bluetooth; this app cannot run there.
@@ -71,7 +101,7 @@ official migration path.
 ## Install and run
 
 ```bash
-cd web
+cd web-direct
 npm install
 npm run build
 # Serve dist/ over HTTPS or from localhost, e.g.:
@@ -79,10 +109,15 @@ npx vite preview --host 127.0.0.1
 ```
 
 Open `http://127.0.0.1:4173` (or your HTTPS URL) and choose **Install** from the
-browser menu so the app appears on the home screen and starts offline. The
-service worker pre-caches the whole app shell; nothing is downloaded at run time.
+browser menu so the app appears on the desktop / launcher and starts offline.
+The service worker pre-caches the whole app shell; nothing is downloaded at
+run time.
 
-### Set up a phone — two ways
+> **On an Android 12+ phone the lock will not appear in the device chooser** —
+> see "Platform support" above. The steps in this section apply to desktop
+> browsers and to Android 11 or older.
+
+### Set up this computer — two ways
 
 **A. Register from the app** (the lock must be in registration mode): open the
 app → **Register** → follow the steps → choose the lock (`iRe_PK…`) in the
@@ -108,6 +143,21 @@ phone address, encrypted with a passphrase you choose; **Restore** reads it back
 * Access history, if any, stays on your device. Nothing is collected, hosted or
   uploaded by the developers.
 * Never publish your `SKr`, phone address, or a `-v` / HCI capture log.
+
+## Roadmap — `yalelink-web-bridge` (Mac/PC)
+
+The direct-BLE design of this app cannot reach an Android 12+ phone (see
+"Platform support"). The planned answer is a **bridge**: a small program on a
+Mac or PC that stays within Bluetooth range of the lock and relays
+unlock / lock / status to your phone over the network — the same model as
+`yale_server.py`, which already provides token auth, one-time guest links,
+rate limiting and an audit log.
+
+* `yalelink-web-direct` (this app, `web-direct/`) is the **direct-BLE** client
+  for desktop browsers; it will not grow remote-unlock features.
+* `yalelink-web-bridge` (`web-bridge/`) will be a **separate** program. Nothing
+  about it is implemented in this repository yet; this section only reserves
+  the name so the two variants are not confused.
 
 ## Development
 

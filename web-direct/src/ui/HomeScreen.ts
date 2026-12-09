@@ -17,7 +17,7 @@ export function renderHome(root: HTMLElement, state: AppState): () => void {
   const disconnectBtn = button("Disconnect", () => disconnect(), { class: "btn btn-ghost" });
   const refreshBtn = button("Refresh status", () => refresh(), { class: "btn" });
 
-  const shell = screenShell("yalelink-web", null,
+  const shell = screenShell("yalelink-web-direct", null,
     statusCard,
     el("div", { class: "actions" }, unlockBtn, lockBtn),
     el("div", { class: "row" }, connectBtn, disconnectBtn, refreshBtn),

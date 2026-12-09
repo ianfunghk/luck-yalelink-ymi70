@@ -30,6 +30,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The web app is renamed **`yalelink-web-direct`** (was `yalelink-web`, in `web/`)
+  and now lives in `web-direct/`, to distinguish it from the planned Mac/PC
+  *bridge* variant (`yalelink-web-bridge`).
+  The IndexedDB database name and the service-worker cache name are
+  deliberately unchanged, so saved keys and installed apps keep working.
+- **Android 12+ is now documented as unsupported** for the web app. From
+  Android 12 on, Chrome declares `BLUETOOTH_SCAN` with `neverForLocation`,
+  which makes Android filter the lock's advertisement out of the device
+  chooser — the lock never appears. This is an OS/browser limitation a web
+  page cannot bypass (crbug 1296054 / 1324831). The web app targets desktop
+  Chrome/Edge; use the remote-unlock server for Android 12+ phones.
 - The code no longer assumes macOS. `yalelink/localaddr.py` runs the
   `system_profiler` lookup only on macOS (on Windows and Linux it used to
   spawn a binary that does not exist) and applies `chmod 0600` only on POSIX

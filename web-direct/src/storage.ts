@@ -160,7 +160,7 @@ export async function importEncrypted(text: string, passphrase: string): Promise
   }
   const cred = JSON.parse(new TextDecoder().decode(plaintext)) as StoredCredential;
   if (cred.id !== "default" || !isValidSkrHex(cred.skrHex) || !isValidPhoneAddress(cred.phoneAddress)) {
-    throw new StorageError("Backup does not contain a valid yalelink-web credential");
+    throw new StorageError("Backup does not contain a valid yalelink-web-direct credential");
   }
   return cred;
 }

@@ -1,8 +1,8 @@
 {
-  "name": "yalelink-web",
+  "name": "yalelink-web-direct",
   "private": true,
   "version": "0.1.0",
-  "description": "Installable web app (PWA) for direct Bluetooth control of YMI70-series locks from Android / desktop browsers — no vendor cloud, no account",
+  "description": "Installable web app (PWA) for direct Bluetooth control of YMI70-series locks from desktop browsers (Chrome/Edge, Web Bluetooth) — no vendor cloud, no account",
   "type": "module",
   "scripts": {
     "dev": "vite",
