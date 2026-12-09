@@ -193,3 +193,125 @@ def test_server_refuses_to_start_without_the_key_file(tmp_path: Path) -> None:
     proc = _run_to_exit(env)
     assert proc.returncode == 2, proc.stdout
     assert "Key file" in proc.stderr and "not found" in proc.stderr
+
+
+def test_secure_dialect_starts_and_serves_the_api(tmp_path: Path) -> None:
+    """``YALELINK_DIALECT=secure`` + a 64-hex SKr file: the server starts and the
+    JSON API answers.  Dry-run, so the synthetic SKr is never used on a radio."""
+    skr_file = tmp_path / "skr"
+    skr_file.write_text("00" * 32 + "\n", encoding="utf-8")  # synthetic, all-zero
+    env = _env(tmp_path / "unused-key", _free_port())
+    env.update({"YALELINK_DIALECT": "secure", "YALELINK_SKR_FILE": str(skr_file)})
+    proc = _popen(env)
+    base = f"http://127.0.0.1:{env['YALELINK_PORT']}"
+    try:
+        for _ in range(200):
+            if proc.poll() is not None:
+                pytest.fail(f"server exited with code {proc.returncode}:\n{proc.stdout.read()}", pytrace=False)
+            try:
+                urllib.request.urlopen(base, timeout=0.2)
+            except urllib.error.HTTPError:
+                break
+            except OSError:
+                time.sleep(0.05)
+        else:
+            pytest.fail("server did not start listening within 10 s")
+
+        status, body = _request("GET", f"{base}/api/health")
+        assert status == 200
+        assert json.loads(body) == {"ok": True, "server": "yalelink-bridge", "version": 1, "key_mode": "server"}
+
+        status, body = _request("GET", f"{base}/api/status", headers=HEADERS)
+        assert status == 200
+        assert json.loads(body) == {"ok": True, "locked": None, "dry_run": True}
+
+        status, body = _request("POST", f"{base}/api/unlock", data="", headers=HEADERS)
+        assert status == 200
+        assert json.loads(body) == {"ok": True, "locked": False, "dry_run": True}
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+def test_server_refuses_client_key_mode(tmp_path: Path) -> None:
+    """``YALELINK_KEY_MODE=client`` is not implemented: exit 2 with a hint."""
+    env = _env(tmp_path / "unused-key", _free_port())
+    env["YALELINK_KEY_MODE"] = "client"
+    proc = _run_to_exit(env)
+    assert proc.returncode == 2, proc.stdout
+    assert "not implemented" in proc.stderr
+
+
+def test_server_refuses_a_wildcard_cors_origin(tmp_path: Path) -> None:
+    env = _env(tmp_path / "unused-key", _free_port())
+    env["YALELINK_API_CORS_ORIGINS"] = "*"
+    proc = _run_to_exit(env)
+    assert proc.returncode == 2, proc.stdout
+    assert "*" in proc.stderr and "not allowed" in proc.stderr
+
+
+def test_server_reads_a_dotenv_file(tmp_path: Path) -> None:
+    """Settings in ``.env`` are honoured when the environment does not carry them.
+
+    The token is put *only* in the file; the server must start (it refuses to
+    without a token) and that token must be the one the API accepts.
+    """
+    env_file = tmp_path / "test.env"
+    token_from_file = "token-only-in-dotenv-file"
+    env_file.write_text(
+        "# comment\n"
+        f"YALELINK_TOKEN={token_from_file}\n"
+        "export YALELINK_DRY_RUN=1   # trailing comment\n"
+        "YALELINK_RATE_LIMIT='0.5'\n",
+        encoding="utf-8",
+    )
+    port = _free_port()
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    # Nothing from the normal fixture: the file has to supply the token.
+    env.pop("YALELINK_TOKEN", None)
+    env.update(
+        {
+            "YALELINK_ADDRESS": "00:00:00:00:00:00",
+            "YALELINK_KEY_FILE": str(tmp_path / "key"),
+            "YALELINK_BIND": "127.0.0.1",
+            "YALELINK_PORT": str(port),
+            "YALELINK_ENV_FILE": str(env_file),
+        }
+    )
+    (tmp_path / "key").write_text("EF58FCCE6B9A0000\n", encoding="utf-8")
+    proc = _popen(env)
+    base = f"http://127.0.0.1:{port}"
+    try:
+        for _ in range(200):
+            if proc.poll() is not None:
+                pytest.fail(f"server exited with code {proc.returncode}:\n{proc.stdout.read()}", pytrace=False)
+            try:
+                urllib.request.urlopen(base, timeout=0.2)
+            except urllib.error.HTTPError:
+                break
+            except OSError:
+                time.sleep(0.05)
+        else:
+            pytest.fail("server did not start listening within 10 s")
+
+        # The token from the file works; the one from the other tests does not.
+        good = {"Authorization": f"Bearer {token_from_file}"}
+        status, _ = _request("GET", f"{base}/api/status", headers=good)
+        assert status == 200
+        status, _ = _request("GET", f"{base}/api/status", headers=HEADERS)
+        assert status == 401
+        # ``YALELINK_DRY_RUN`` from the file (quoted/exported forms parsed).
+        status, body = _request("POST", f"{base}/api/unlock", data="", headers=good)
+        assert status == 200
+        assert json.loads(body)["dry_run"] is True
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)

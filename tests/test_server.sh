@@ -3,7 +3,7 @@
 #
 # Creates its own scratch directory, so a fresh clone needs nothing but
 # requirements.txt installed (see README "Setup").  Needs bash + curl; on
-# Windows run the pytest twin instead (same 17 checks, any OS):
+# Windows run the pytest twin instead (same checks, any OS):
 #     python -m pytest tests/test_server_process.py -q
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -73,6 +73,20 @@ echo "== status =="
 check "status with token -> 200" 200 "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $YALELINK_TOKEN" http://127.0.0.1:$YALELINK_PORT/status)"
 check "status without token -> 401" 401 "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$YALELINK_PORT/status)"
 echo "  events: $(curl -s -H "Authorization: Bearer $YALELINK_TOKEN" http://127.0.0.1:$YALELINK_PORT/status | "$PYTHON" -c 'import sys,json; d=json.load(sys.stdin); print(len(d["events"]), "recorded")')"
+
+echo "== JSON API (web-bridge) =="
+check "api health without token -> 200" 200 "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$YALELINK_PORT/api/health)"
+check_x "api health names the bridge" 'yalelink-bridge' "$(curl -s http://127.0.0.1:$YALELINK_PORT/api/health)"
+check "api status without token -> 401" 401 "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$YALELINK_PORT/api/status)"
+check "api status with token -> 200" 200 "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $YALELINK_TOKEN" http://127.0.0.1:$YALELINK_PORT/api/status)"
+check "api status with ?token= -> 401 (header only)" 401 "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$YALELINK_PORT/api/status?token=$YALELINK_TOKEN")"
+sleep 0.6
+check "api unlock with token -> 200" 200 "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $YALELINK_TOKEN" http://127.0.0.1:$YALELINK_PORT/api/unlock)"
+check "immediate second api unlock -> 429" 429 "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $YALELINK_TOKEN" http://127.0.0.1:$YALELINK_PORT/api/unlock)"
+sleep 0.6
+check_x "api unlock body is JSON ok" '"ok": true' "$(curl -s -X POST -H "Authorization: Bearer $YALELINK_TOKEN" http://127.0.0.1:$YALELINK_PORT/api/unlock)"
+check "api OPTIONS from an unlisted origin -> 403" 403 "$(curl -s -o /dev/null -w '%{http_code}' -X OPTIONS -H 'Origin: https://evil.example' http://127.0.0.1:$YALELINK_PORT/api/unlock)"
+check "api health has no ACAO header by default" "" "$(curl -s -D - -o /dev/null -H 'Origin: https://me.github.io' http://127.0.0.1:$YALELINK_PORT/api/health | grep -i '^access-control-allow-origin' | tr -d '\r')"
 
 echo
 echo "passed=$pass failed=$fail"

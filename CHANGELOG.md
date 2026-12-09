@@ -9,9 +9,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Windows support.** `tests/test_server_process.py` repeats the 17 checks of
+- **`yalelink-web-bridge` (`web-bridge/`)** — an installable web app (PWA) for
+  **any phone browser** (iOS Safari, Android Chrome incl. 12+, desktop) that
+  unlocks, locks and reads the status of a lock **through `yale_server.py`**
+  over HTTPS or a Tailscale name. The browser never talks Bluetooth: it sends
+  the admin token as `Authorization: Bearer` to the server's new JSON API and
+  the Mac/PC within range does the radio work. Endpoint + token are kept in
+  `localStorage`; 繁體中文 / English; service worker pre-caches the app shell;
+  "Test connection" calls `/api/health` so a wrong URL, a wrong token and a
+  CORS block are told apart. No runtime dependencies (Vite + TypeScript +
+  `vite-plugin-pwa` + Vitest only). See `web-bridge/README.md`.
+- **JSON API in `yale_server.py`** for the bridge app: `GET /api/health`
+  (no token — `{"ok":true,"server":"yalelink-bridge","version":1,"key_mode":…}`),
+  `GET /api/status`, `POST /api/unlock`, `POST /api/lock` (Bearer token
+  **header only**, never a query string; `401` / `429` with `retry in Ns` /
+  `502` bolt did not move / `504` unreachable / `501` lock on legacy module).
+  Dry-run answers `{"ok":true,"dry_run":true}` without touching the radio.
+  The BLE work behind it is shared with the HTML routes through
+  `ServerState._secure_session()` and serialised on the same `ble_lock`.
+- **CORS for the JSON API** — `YALELINK_API_CORS_ORIGINS` is a comma-separated
+  allow-list of origins; `OPTIONS` preflight and `Access-Control-Allow-Origin`
+  are only answered for a listed origin (always with `Vary: Origin`), any
+  other origin gets `403` / no header, and `*` is refused at start-up.
+- **`.env` support for `yale_server.py`** — a stdlib-only reader
+  (`yalelink/dotenv.py`: `#` comments, single/double quotes, `export `
+  prefix, no interpolation) loaded at import time from `$YALELINK_ENV_FILE`
+  or `<repo>/.env`. A value already in the environment always wins, so
+  launchd / Task Scheduler definitions and the test fixtures are unaffected.
+  `.env.example` documents every `YALELINK_*` setting.
+- **`YALELINK_KEY_MODE`** — `server` (default: the `SKr` stays on this
+  machine, `web-bridge/` only sends commands) or `client` (key on the phone;
+  **not implemented**, the server refuses to start with exit 2 and a hint).
+- Tests: `tests/test_dotenv.py`, `tests/test_server_cors.py` (second server
+  instance with an allow-list), `tests/test_server_api.py` (the BLE logic
+  behind the API against the in-process fake lock, not dry-run), JSON-API
+  cases in `tests/test_server.py`, and secure-dialect / `client`-mode /
+  wildcard-CORS / `.env`-only start-up cases in `tests/test_server_process.py`.
+- **Windows support.** `tests/test_server_process.py` repeats the checks of
   `tests/test_server.sh` (bash + curl) as a pytest module that starts
-  `yale_server.py` as a real process on any OS, plus two start-up refusal
+  `yale_server.py` as a real process on any OS, plus start-up refusal
   checks. CI now runs the test suite, the hygiene check, the HCI parser and
   the server test on `windows-latest` as well. Windows setup and notes are in
   `README.md`, PowerShell equivalents of the development commands in
@@ -31,8 +67,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The web app is renamed **`yalelink-web-direct`** (was `yalelink-web`, in `web/`)
-  and now lives in `web-direct/`, to distinguish it from the planned Mac/PC
-  *bridge* variant (`yalelink-web-bridge`).
+  and now lives in `web-direct/`, to distinguish it from the Mac/PC
+  *bridge* variant, which now exists as **`yalelink-web-bridge` in
+  `web-bridge/`** (see Added).
   The IndexedDB database name and the service-worker cache name are
   deliberately unchanged, so saved keys and installed apps keep working.
 - **Android 12+ is now documented as unsupported** for the web app. From

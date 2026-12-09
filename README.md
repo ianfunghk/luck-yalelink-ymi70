@@ -27,6 +27,7 @@ directly over Bluetooth Low Energy — no vendor cloud, no account.
 | **YMI70 built-in "BLE_Main" secure dialect** | **recovered from the vendor app (Yale Link 2.8.0) and implemented** — Curve25519 ECDH + PBKDF2 + AES-128-ECB envelope; every captured frame passes the checksum; full handshake simulated against a fake lock |
 | Remote-unlock web server (token auth, one-time guest links, rate limit, audit log) | **implemented, 17/17 integration tests pass**, both dialects |
 | Web app in `web-direct/` (`yalelink-web-direct`, installable PWA, Web Bluetooth from desktop Chrome/Edge; **Android 12+ not supported**): register · unlock · lock · status · encrypted backup | **implemented**, same secure dialect, pinned by the same known-answer vectors as the Python client |
+| Web app in `web-bridge/` (`yalelink-web-bridge`, installable PWA for **any phone browser**, incl. iOS Safari and Android 12+): unlock · lock · status through `yale_server.py` over HTTPS/Tailscale — JSON API + CORS + `.env` on the server | **implemented**, server-key mode only (the `SKr` stays on the bridge) |
 
 ### Two dialects — which one is your lock?
 
@@ -49,11 +50,16 @@ yalelink/secure.py        BLE_Main secure envelope: FrameModelSecure, AES-128-EC
 yalelink/client.py        Legacy BLE session state machine (bleak: CoreBluetooth, WinRT or BlueZ)
 yalelink/secure_client.py BLE_Main session: normal-mode handshake (EKr/EKc) + registration mode
 yale_unlock.py            CLI: scan · info · register · register-secure · status · unlock · lock
-yale_server.py            Remote-unlock HTTP server (stdlib only, both dialects)
+yale_server.py            Remote-unlock HTTP server (stdlib only, both dialects): HTML routes +
+                          JSON API for web-bridge/ (Bearer token, CORS allow-list, .env config)
+yalelink/dotenv.py        Stdlib .env reader used by yale_server.py (no new dependency)
+.env.example              Every YALELINK_* setting with a comment; copy to .env
 web-direct/               Installable web app "yalelink-web-direct" (PWA): same secure dialect over
                           Web Bluetooth from a desktop browser, no Python needed there — see
-                          web-direct/README.md. (Android 12+ cannot see the lock; a
-                          "yalelink-web-bridge" variant is planned.)
+                          web-direct/README.md. (Android 12+ cannot see the lock.)
+web-bridge/               Installable web app "yalelink-web-bridge" (PWA): unlock / lock / status
+                          on any phone through yale_server.py — the browser only relays, the
+                          key stays on the bridge. See web-bridge/README.md.
 tools/parse_hci_log.py    Android btsnoop_hci.log / .cfa → ATT frames + auto key recovery
 tools/extract_packets.py  snoop log → clean 20-byte BLE_Main packets, both directions
 tools/check_repo_hygiene.py  CI guard: fails on a real MAC, SKr, DIAG dump or key
@@ -231,6 +237,17 @@ Run the server on a machine (macOS, Windows or Linux) that stays within
 Bluetooth range of the door, and expose it **only** through Tailscale or an
 authenticated HTTPS tunnel — never plain port-forwarding.
 
+Every setting can come from the environment **or from a `.env` file** next to
+`yale_server.py` (copy [.env.example](.env.example); a value already in the
+environment wins, so launchd / Task Scheduler definitions keep working):
+
+```bash
+cp .env.example .env        # then fill in YALELINK_TOKEN, YALELINK_ADDRESS, …
+./.venv/bin/python yale_server.py    # http://127.0.0.1:8787
+```
+
+or the environment-only way:
+
 ```bash
 export YALELINK_ADDRESS=<UUID>
 export YALELINK_DIALECT=secure      # YMI70 built-in Bluetooth (omit for legacy module)
@@ -244,6 +261,21 @@ export YALELINK_DRY_RUN=1            # 1 = log only; set 0 to really unlock
 * `POST /unlock` — with `Authorization: Bearer <token>` (works from iOS Shortcuts)
 * `POST /guest` — `ttl=<minutes>&label=<who>` → single-use link `/g/<code>`
 * `GET /status` — last 50 events (audit log)
+
+**JSON API** (used by `web-bridge/`; token **only** as `Authorization: Bearer`,
+never in a query string; see [web-bridge/README.md](web-bridge/README.md#api)):
+
+| Method | Path | Needs token | Returns |
+|---|---|---|---|
+| `GET` | `/api/health` | no | `{"ok":true,"server":"yalelink-bridge","version":1,"key_mode":"server"}` |
+| `GET` | `/api/status` | yes | `{"ok":true,"locked":true\|false}` |
+| `POST` | `/api/unlock` | yes | `{"ok":true,"locked":false}` · `429` rate limited · `502` bolt did not move |
+| `POST` | `/api/lock` | yes | `{"ok":true,"locked":true}` |
+
+A browser on another origin may call these only if that origin is listed in
+`YALELINK_API_CORS_ORIGINS` (comma-separated; empty = no CORS; `*` is refused).
+`YALELINK_KEY_MODE=server` (default) keeps the `SKr` on this machine;
+`client` (key on the phone) is not implemented and the server refuses to start.
 
 > **About the `?token=` URL.** The admin token may be passed as a query string
 > (`/?token=…`) so the web page can be opened in a browser. That URL stays in
@@ -274,8 +306,8 @@ systemd unit yourself.
 Run the integration tests (dry-run, no lock needed):
 
 ```bash
-./.venv/bin/python -m pytest tests/test_server_process.py -q   # 17 checks, any OS (also part of `pytest tests/`)
-./tests/test_server.sh                              # the same 17 checks as a bash + curl script (macOS/Linux)
+./.venv/bin/python -m pytest tests/test_server_process.py -q   # process-level checks, any OS (also part of `pytest tests/`)
+./tests/test_server.sh                              # the same checks as a bash + curl script (macOS/Linux)
 ```
 
 ## Web app — open the door from a desktop browser (`web-direct/`, `yalelink-web-direct`)
@@ -293,8 +325,8 @@ requests to the lock; this one puts the client on the computer you are using.
 > scan filters the lock's advertisement out, so `iRe_PK…` never appears in the
 > device chooser. This is an OS/browser limitation a web page cannot bypass
 > (see [direct/README.md](direct/README.md#platform-support)). Use the remote-unlock
-> server with a Mac/PC within range instead; a dedicated *bridge* variant is
-> planned as a separate project.
+> server with a Mac/PC within range instead — from a phone, through the
+> *bridge* web app in the next section.
 
 Full details (privacy, non-goals, development) are in [direct/README.md](direct/README.md).
 
@@ -369,14 +401,58 @@ a passphrase you choose; **Restore** reads it back on another browser.
 > The same rules apply as for the Python client: never publish your `SKr`,
 > phone address or a `-v` / HCI capture log, and only operate locks you own.
 
+## Web app — open the door from a phone through your bridge (`web-bridge/`, `yalelink-web-bridge`)
+
+`web-bridge/` is an installable web app (PWA) for **any phone browser** — iOS
+Safari, Android Chrome (including Android 12+), desktop — that does **not**
+talk Bluetooth itself. It sends Unlock / Lock / Status to `yale_server.py` on a
+Mac/PC within range (the "bridge") over HTTPS or a Tailscale name, and that
+machine does the radio work. It is the answer to the Android 12+ limitation of
+`web-direct/` and to "there is no Web Bluetooth on iOS": the phone only needs a
+browser and a network path to the bridge.
+
+* You type the bridge's endpoint and the admin token once; both are kept in the
+  browser's `localStorage`. **The token opens the door** — treat it like a key.
+* 繁體中文 / English, switchable in Settings. Installed as a PWA it starts with
+  no network at all; only the API calls need one.
+* The long-term `SKr` never leaves the bridge (`YALELINK_KEY_MODE=server`, the
+  only mode today). The app has no registration and no key handling.
+
+**Requirements**
+
+* A bridge running `yale_server.py` from this repository with the JSON API
+  (`/api/health`, `/api/status`, `/api/unlock`, `/api/lock`) — see
+  *Remote unlock for guests* above — reachable over HTTPS or Tailscale.
+* This app's origin listed in `YALELINK_API_CORS_ORIGINS` on the server (the
+  browser will otherwise refuse the call; the app shows the exact line to add).
+* The build step needs Node.js and npm; the phone only needs the browser.
+
+**Build and serve**
+
+```bash
+cd web-bridge
+npm install
+npm run build                          # type-check + PWA build → web-bridge/dist/
+npx vite preview --host 127.0.0.1 --port 4173   # quick try on this computer
+```
+
+Host `web-bridge/dist/` on any static HTTPS origin (GitHub Pages, a folder
+behind `tailscale serve`), put that origin into `YALELINK_API_CORS_ORIGINS`,
+restart the server, open the app → **Settings** → endpoint + token → **Test
+connection** → **Save** → **Install**.
+
+Full details (API table, privacy, security notes, development) are in
+[web-bridge/README.md](web-bridge/README.md).
+
 ## Tests
 
 ```bash
-./.venv/bin/python -m pytest tests/ -q                 # protocol, secure envelope, fake-lock handshake simulation, HTTP server, server as a real process
+./.venv/bin/python -m pytest tests/ -q                 # protocol, secure envelope, fake-lock handshake simulation, HTTP server + JSON API, server as a real process
 ./.venv/bin/python tests/make_sample_btsnoop.py        # HCI parser end-to-end
-./tests/test_server.sh                                  # server integration (17) as a bash + curl script; the pytest run above covers Windows
+./tests/test_server.sh                                  # server integration as a bash + curl script; the pytest run above covers Windows
 python tools/check_repo_hygiene.py                      # no real MAC / SKr / DIAG dump / key
-cd web-direct && npm run test                            # web app: known-answer vectors + fake-lock handshake, no hardware
+cd web-direct && npm run test                           # web app: known-answer vectors + fake-lock handshake, no hardware
+cd web-bridge && npm run test                           # bridge web app: API client (stubbed fetch), settings, i18n
 ```
 
 ## Credits

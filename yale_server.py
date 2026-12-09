@@ -11,7 +11,8 @@ Design:
       accepts one BLE client at a time, and concurrent sessions cause "all-bad".
     * Rate limited (default 1 unlock / 20 s) and every attempt is logged.
 
-Environment / flags:
+Environment / flags (environment variables, or a ``.env`` file in the project
+root — see ``yalelink/dotenv.py``; the environment always wins):
     YALELINK_ADDRESS   lock address (macOS CoreBluetooth UUID or MAC)
     YALELINK_DIALECT   legacy (default: iRevo plug-in module) | secure (YMI70 built-in BLE_Main)
     YALELINK_KEY_FILE  path to product key (legacy dialect; default ~/.config/yalelink/key)
@@ -23,6 +24,22 @@ Environment / flags:
     YALELINK_BLE_TIMEOUT  max seconds one HTTP request waits on the Bluetooth
                        path before answering 504 (default 240).  Raise it only
                        if you also raise YALELINK_CONNECT_TIMEOUT.
+    YALELINK_KEY_MODE  server (default) | client.  ``server``: this machine holds the
+                       SKr and the bridge web app only sends commands.
+                       ``client`` (SKr on the phone, this machine relays frames)
+                       is not implemented yet; the server refuses to start.
+    YALELINK_API_CORS_ORIGINS
+                       comma-separated list of origins allowed to call the JSON
+                       API from a browser (e.g. ``https://me.github.io``).
+                       Empty (default) = no CORS headers, so only same-origin
+                       pages and non-browser clients work.  ``*`` is refused.
+
+JSON API (used by ``web-bridge/``; every route except ``/api/health`` needs
+``Authorization: Bearer <token>``):
+    GET  /api/health   no auth — {"ok":true,"server":"yalelink-bridge","version":1,"key_mode":…}
+    GET  /api/status   {"ok":true,"locked":true|false}
+    POST /api/unlock   {"ok":true,"locked":false}   (502 if the bolt did not move, 429 rate limited)
+    POST /api/lock     {"ok":true,"locked":true}
 
 Security notes:
     * Bind to 127.0.0.1 and expose via Tailscale (WireGuard, authenticated) or
@@ -51,12 +68,18 @@ from dataclasses import dataclass, field
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Optional
+from typing import Awaitable, Callable, Optional
 from urllib.parse import parse_qs, urlparse
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+# ``.env`` first, so every module-level setting below can come from it.  Values
+# already in the environment are never overwritten.
+from yalelink.dotenv import load_dotenv  # noqa: E402
+
+load_dotenv()
 
 from yalelink.client import LockBusyError, LockError, YaleLockClient  # noqa: E402
 from yalelink.localaddr import controller_address  # noqa: E402
@@ -78,6 +101,28 @@ PORT = int(os.environ.get("YALELINK_PORT", "8787"))
 BIND = os.environ.get("YALELINK_BIND", "127.0.0.1")
 RATE_LIMIT_S = float(os.environ.get("YALELINK_RATE_LIMIT", "20"))
 GUEST_TTL_S = int(os.environ.get("YALELINK_GUEST_TTL", str(15 * 60)))
+
+# Where the long-term key lives.  ``server`` (the default and the only mode
+# implemented) keeps the SKr on this machine; ``client`` would relay frames for
+# a phone that holds the key itself and is refused until it exists.
+KEY_MODE = os.environ.get("YALELINK_KEY_MODE", "server").strip().lower() or "server"
+
+# Origins allowed to call the JSON API from a browser.  Kept as a frozenset of
+# exact ``scheme://host[:port]`` strings; ``*`` is refused because the API is
+# authenticated with a bearer token.
+API_VERSION = 1
+API_SERVER_NAME = "yalelink-bridge"
+
+
+def _parse_cors_origins(raw: str) -> frozenset[str]:
+    origins = frozenset(o.strip().rstrip("/") for o in raw.split(",") if o.strip())
+    if "*" in origins:
+        print("[!] YALELINK_API_CORS_ORIGINS must list explicit origins; '*' is not allowed.", file=sys.stderr)
+        sys.exit(2)
+    return origins
+
+
+API_CORS_ORIGINS = _parse_cors_origins(os.environ.get("YALELINK_API_CORS_ORIGINS", ""))
 
 # A browser form post is a few hundred bytes; anything larger is not ours.
 MAX_BODY_BYTES = 64 * 1024
@@ -106,6 +151,15 @@ class GuestCode:
     expires_at: float
     label: str = ""
     used: bool = False
+
+
+class _LockFailure(Exception):
+    """Internal: carries ``(message, http_status)`` out of a BLE session."""
+
+    def __init__(self, message: str, status: int) -> None:
+        super().__init__(message)
+        self.message = message
+        self.status = status
 
 
 @dataclass
@@ -174,19 +228,134 @@ class ServerState:
     # --------------------------------------------------------------- unlock
     async def unlock(self, who: str, *, dry_run: Optional[bool] = None) -> tuple[bool, str, int]:
         async with self.ble_lock:
+            return await self._unlock_locked(who, dry_run=dry_run)
+
+    async def _unlock_locked(self, who: str, *, dry_run: Optional[bool] = None) -> tuple[bool, str, int]:
+        """The body of :meth:`unlock`; the caller holds ``ble_lock``."""
+        since = time.time() - self.last_unlock
+        if since < RATE_LIMIT_S:
+            wait = RATE_LIMIT_S - since
+            return False, f"rate limited; retry in {wait:.0f}s", HTTPStatus.TOO_MANY_REQUESTS
+        if (dry_run if dry_run is not None else self.dry_run):
+            self.last_unlock = time.time()
+            self.log_event("unlock", who=who, dry_run=True)
+            return True, "dry-run: would unlock", HTTPStatus.OK
+        if not ADDRESS and not self.lock_address:
+            return False, "lock address not configured", HTTPStatus.INTERNAL_SERVER_ERROR
+        if self.dialect == "secure":
+            return await self._unlock_secure(who)
+        return await self._unlock_legacy(who)
+
+    # ------------------------------------------------------- bridge JSON API
+    async def _secure_session(
+        self,
+        fn: Callable[[YaleSecureClient], Awaitable[tuple[Optional[bool], str]]],
+        who: str,
+        kind: str,
+    ) -> tuple[Optional[bool], str, int]:
+        """Connect, authenticate, run ``fn(client)``; map every failure to an HTTP status.
+
+        ``fn`` returns ``(value, "ok")`` on success.  Any exception it raises
+        is logged under ``<kind>_failed`` and turned into a 502/504 so the JSON
+        API never leaks a traceback to the phone.
+        """
+        if self.skr is None:
+            return None, f"SKr file {SKR_FILE} missing (run `yale_unlock.py register-secure`)", HTTPStatus.INTERNAL_SERVER_ERROR
+        client = YaleSecureClient(self.lock_address, skr=self.skr, controller_address=controller_address())
+        try:
+            await client.connect(timeout=float(os.environ.get("YALELINK_CONNECT_TIMEOUT", "40")))
+            if not client.authenticated:
+                self.log_event(f"{kind}_failed", who=who, error="auth")
+                return None, "lock rejected authentication (SKr no longer valid — re-register)", HTTPStatus.BAD_GATEWAY
+            value, msg = await fn(client)
+            return value, msg, HTTPStatus.OK
+        except _LockFailure as exc:
+            return None, exc.message, exc.status
+        except (HandshakeRejected, SecureLockError) as exc:
+            self.log_event(f"{kind}_failed", who=who, error=str(exc))
+            return None, f"lock error: {exc}", HTTPStatus.BAD_GATEWAY
+        except BleakError as exc:
+            self.log_event(f"{kind}_failed", who=who, error=f"ble: {exc}")
+            return None, "Bluetooth link failed (lock asleep or out of range)", HTTPStatus.GATEWAY_TIMEOUT
+        except asyncio.TimeoutError:
+            self.log_event(f"{kind}_failed", who=who, error="timeout")
+            return None, "lock did not respond (out of range or busy)", HTTPStatus.GATEWAY_TIMEOUT
+        finally:
+            await client.disconnect()
+
+    async def lock_state(self, who: str = "status") -> tuple[Optional[bool], str, int]:
+        """Read the bolt state (True = locked).  Read-only, so not rate limited.
+
+        Returns ``(None, message, status)`` when the lock could not be asked.
+        """
+        async with self.ble_lock:
+            if self.dry_run:
+                self.log_event("status", who=who, dry_run=True)
+                return None, "dry-run", HTTPStatus.OK
+            if not ADDRESS and not self.lock_address:
+                return None, "lock address not configured", HTTPStatus.INTERNAL_SERVER_ERROR
+            if self.dialect == "secure":
+
+                async def read(client: YaleSecureClient) -> tuple[Optional[bool], str]:
+                    locked = await client.get_lock_status()
+                    self.log_event("status", who=who, locked=locked)
+                    return locked, "ok"
+
+                return await self._secure_session(read, who, "status")
+            # legacy dialect
+            client = YaleLockClient(self.lock_address, self.product_key, controller_address=os.environ.get("YALELINK_CONTROLLER_ADDRESS"))
+            try:
+                await client.connect(timeout=float(os.environ.get("YALELINK_CONNECT_TIMEOUT", "40")))
+                locked = await client.get_lock_status()
+                self.log_event("status", who=who, locked=locked)
+                return locked, "ok", HTTPStatus.OK
+            except LockError as exc:
+                self.log_event("status_failed", who=who, error=str(exc))
+                return None, f"lock error: {exc}", HTTPStatus.BAD_GATEWAY
+            except asyncio.TimeoutError:
+                self.log_event("status_failed", who=who, error="timeout")
+                return None, "lock did not respond (out of range or busy)", HTTPStatus.GATEWAY_TIMEOUT
+            finally:
+                await client.disconnect()
+
+    async def set_state(self, locked: bool, who: str = "bridge") -> tuple[Optional[bool], str, int]:
+        """Lock or unlock through the JSON API and report the observed state.
+
+        Both directions share the limiter with the HTML Unlock button, so a
+        bridge client cannot hammer the lock (3 failed handshakes = lockout).
+        """
+        async with self.ble_lock:
             since = time.time() - self.last_unlock
             if since < RATE_LIMIT_S:
                 wait = RATE_LIMIT_S - since
-                return False, f"rate limited; retry in {wait:.0f}s", HTTPStatus.TOO_MANY_REQUESTS
-            if (dry_run if dry_run is not None else self.dry_run):
+                return None, f"rate limited; retry in {wait:.0f}s", HTTPStatus.TOO_MANY_REQUESTS
+            if self.dry_run:
                 self.last_unlock = time.time()
-                self.log_event("unlock", who=who, dry_run=True)
-                return True, "dry-run: would unlock", HTTPStatus.OK
+                self.log_event("lock" if locked else "unlock", who=who, dry_run=True)
+                return locked, "dry-run", HTTPStatus.OK
             if not ADDRESS and not self.lock_address:
-                return False, "lock address not configured", HTTPStatus.INTERNAL_SERVER_ERROR
-            if self.dialect == "secure":
-                return await self._unlock_secure(who)
-            return await self._unlock_legacy(who)
+                return None, "lock address not configured", HTTPStatus.INTERNAL_SERVER_ERROR
+            if self.dialect != "secure":
+                # Legacy module: only unlock exists there (as in the HTML UI).
+                if locked:
+                    return None, "locking is not supported on the legacy module", HTTPStatus.NOT_IMPLEMENTED
+                ok, msg, status = await self._unlock_legacy(who)
+                return (False, "ok", HTTPStatus.OK) if ok else (None, msg, status)
+            kind = "lock" if locked else "unlock"
+
+            async def move(client: YaleSecureClient) -> tuple[Optional[bool], str]:
+                moved = await client.set_lock_state(locked)
+                after = await client.get_lock_status()
+                if not moved:
+                    self.log_event(f"{kind}_failed", who=who, error="bolt did not move")
+                    raise _LockFailure("command ACKed but the bolt did not move", HTTPStatus.BAD_GATEWAY)
+                self.log_event(kind, who=who, after=after, moved=moved)
+                return after, "ok"
+
+            result = await self._secure_session(move, who, kind)
+            if result[2] == HTTPStatus.OK:
+                self.last_unlock = time.time()
+            return result
 
     async def _unlock_legacy(self, who: str) -> tuple[bool, str, int]:
         client = YaleLockClient(
@@ -267,7 +436,7 @@ class Handler(BaseHTTPRequestHandler):
         log.debug("%s " + fmt, self.client_address[0], *args)
 
     # -------------------------------------------------------------- helpers
-    def _send(self, status: int, body: bytes, content_type: str = "text/html; charset=utf-8") -> None:
+    def _send(self, status: int, body: bytes, content_type: str = "text/html; charset=utf-8", extra_headers: Optional[dict[str, str]] = None) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
@@ -278,11 +447,47 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
+        for key, value in (extra_headers or {}).items():
+            self.send_header(key, value)
         self.end_headers()
         self.wfile.write(body)
 
-    def _json(self, status: int, obj: dict) -> None:
-        self._send(status, json.dumps(obj).encode(), "application/json")
+    def _json(self, status: int, obj: dict, extra_headers: Optional[dict[str, str]] = None) -> None:
+        self._send(status, json.dumps(obj).encode(), "application/json; charset=utf-8", extra_headers)
+
+    # -------------------------------------------------------------- CORS
+    def _cors_headers(self) -> dict[str, str]:
+        """``Access-Control-Allow-Origin`` for the JSON API, if the caller is allow-listed.
+
+        The response is always paired with ``Vary: Origin`` so a shared cache
+        never serves an allow-listed answer to a different origin.  With no
+        allow-list configured, no CORS header is sent: the browser then refuses
+        the cross-origin call, which is the safe default.
+        """
+        headers = {"Vary": "Origin"}
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin and origin.rstrip("/") in API_CORS_ORIGINS:
+            headers["Access-Control-Allow-Origin"] = origin
+        return headers
+
+    def do_OPTIONS(self) -> None:  # noqa: N802
+        """Preflight for the JSON API — only for allow-listed origins."""
+        origin = (self.headers.get("Origin") or "").strip().rstrip("/")
+        if not origin or origin not in API_CORS_ORIGINS:
+            self._send(HTTPStatus.FORBIDDEN, b"", "text/plain")
+            return
+        self._send(
+            HTTPStatus.NO_CONTENT,
+            b"",
+            "text/plain",
+            {
+                "Access-Control-Allow-Origin": origin,
+                "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+                "Access-Control-Allow-Headers": "Authorization, Content-Type",
+                "Access-Control-Max-Age": "600",
+                "Vary": "Origin",
+            },
+        )
 
     def _header_token(self) -> str:
         auth = self.headers.get("Authorization", "")
@@ -345,6 +550,26 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         assert STATE is not None
         path = urlparse(self.path).path
+        if path == "/api/health":
+            # No auth: lets the bridge app's "test connection" tell a wrong URL
+            # from a wrong token.  Reveals nothing the network path does not.
+            self._json(HTTPStatus.OK, {"ok": True, "server": API_SERVER_NAME, "version": API_VERSION, "key_mode": KEY_MODE}, self._cors_headers())
+            return
+        if path == "/api/status":
+            cors = self._cors_headers()
+            # Header-only, like the POST routes: a token in a query string
+            # would end up in browser history, proxies and access logs.
+            if not self._token_ok(self._header_token()):
+                self._json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "unauthorized"}, cors)
+                return
+            locked, msg, status = self._run(STATE.lock_state(who="bridge"))
+            body: dict = {"ok": status == HTTPStatus.OK, "locked": locked}
+            if status != HTTPStatus.OK:
+                body["error"] = msg
+            else:
+                body["dry_run"] = STATE.dry_run
+            self._json(status, body, cors)
+            return
         if path in ("/", "/index.html"):
             if not self._authorized():
                 self._send(HTTPStatus.UNAUTHORIZED, _html("<h2>Yale Link</h2><p class='err'>Unauthorized</p>"))
@@ -394,9 +619,51 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._send(HTTPStatus.NOT_FOUND, _html("<p class='err'>Not found</p>"))
 
+    def _drain_json_body(self) -> bool:
+        """Discard a JSON request body so the connection stays usable.
+
+        ``fetch(..., {method: "POST"})`` sends an empty body, but a client may
+        add one; leaving it unread would make the next request on this
+        keep-alive connection start mid-body.  Returns ``False`` when the body
+        was oversized and a 413 has already been sent — the caller must then
+        stop, exactly like the form paths (see ``_close_without_reset``).
+        """
+        try:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+        except ValueError:
+            self._send(HTTPStatus.BAD_REQUEST, json.dumps({"ok": False, "error": "bad Content-Length"}).encode(), "application/json; charset=utf-8")
+            return False
+        if length <= 0:
+            return True
+        if length > MAX_BODY_BYTES:
+            # The body is deliberately left unread (it may be arbitrarily large).
+            self._send(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, json.dumps({"ok": False, "error": "request too large"}).encode(), "application/json; charset=utf-8")
+            self._close_without_reset()
+            return False
+        self.rfile.read(length)
+        return True
+
     def do_POST(self) -> None:  # noqa: N802
         assert STATE is not None
         path = urlparse(self.path).path
+        if path in ("/api/unlock", "/api/lock"):
+            # The JSON API takes the token from the header only (no form body,
+            # no ``?token=``), so a browser client never puts it in a URL.
+            cors = self._cors_headers()
+            if not self._drain_json_body():
+                return
+            if not self._token_ok(self._header_token()):
+                self._json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "unauthorized"}, cors)
+                return
+            locked = path == "/api/lock"
+            state, msg, status = self._run(STATE.set_state(locked, who="bridge"))
+            body: dict = {"ok": status == HTTPStatus.OK, "locked": state}
+            if status == HTTPStatus.OK:
+                body["dry_run"] = STATE.dry_run
+            else:
+                body["error"] = msg
+            self._json(status, body, cors)
+            return
         try:
             length = int(self.headers.get("Content-Length", "0") or 0)
         except ValueError:
@@ -456,6 +723,16 @@ async def serve() -> None:
         sys.exit(2)
     if DIALECT not in ("legacy", "secure"):
         print(f"[!] YALELINK_DIALECT must be 'legacy' or 'secure' (got {DIALECT!r}).", file=sys.stderr)
+        sys.exit(2)
+    if KEY_MODE not in ("server", "client"):
+        print(f"[!] YALELINK_KEY_MODE must be 'server' or 'client' (got {KEY_MODE!r}).", file=sys.stderr)
+        sys.exit(2)
+    if KEY_MODE == "client":
+        print(
+            "[!] YALELINK_KEY_MODE=client (SKr on the phone, this machine relays frames) is not implemented yet.\n"
+            "    Use YALELINK_KEY_MODE=server: the key stays on this machine and web-bridge sends commands.",
+            file=sys.stderr,
+        )
         sys.exit(2)
     skr: Optional[bytes] = None
     product_key = ""

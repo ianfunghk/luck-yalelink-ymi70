@@ -6,9 +6,9 @@ It uses Web Bluetooth, needs no vendor cloud, no account and no server, and is
 free and non-commercial.
 
 > **Name.** *web* because it runs in the browser; *direct* because the browser
-> itself talks to the lock over Bluetooth — no machine in between. A
-> *web-bridge* variant (a Mac/PC within Bluetooth range relaying to your
-> phone) is planned as a separate project — see "Roadmap" below.
+> itself talks to the lock over Bluetooth — no machine in between. The
+> *bridge* variant (a phone relaying through a Mac/PC within Bluetooth range)
+> now exists as a sibling project: see [`../web-bridge/`](../web-bridge/README.md).
 
 相容於 Yale Link 系列門鎖（Yale 為 ASSA ABLOY 旗下品牌，本專案與其無任何關聯、未獲認可或贊助）。
 
@@ -87,7 +87,8 @@ bug in this app, and it is the reason the bridge variant exists on the roadmap.
 
 If you need to open the door from an Android 12+ phone today, use the
 remote-unlock server (`yale_server.py`, see the repository README) with a
-Mac/PC left within Bluetooth range.
+Mac/PC left within Bluetooth range — and drive it from the phone with
+[`yalelink-web-bridge`](../web-bridge/README.md).
 
 ## Requirements
 
@@ -147,17 +148,17 @@ phone address, encrypted with a passphrase you choose; **Restore** reads it back
 ## Roadmap — `yalelink-web-bridge` (Mac/PC)
 
 The direct-BLE design of this app cannot reach an Android 12+ phone (see
-"Platform support"). The planned answer is a **bridge**: a small program on a
-Mac or PC that stays within Bluetooth range of the lock and relays
-unlock / lock / status to your phone over the network — the same model as
-`yale_server.py`, which already provides token auth, one-time guest links,
-rate limiting and an audit log.
+"Platform support"). The answer is a **bridge**: a small program on a Mac or PC
+that stays within Bluetooth range of the lock and relays unlock / lock / status
+to your phone over the network — the same model as `yale_server.py`, which
+already provides token auth, one-time guest links, rate limiting and an audit
+log.
 
 * `yalelink-web-direct` (this app, `web-direct/`) is the **direct-BLE** client
   for desktop browsers; it will not grow remote-unlock features.
-* `yalelink-web-bridge` (`web-bridge/`) will be a **separate** program. Nothing
-  about it is implemented in this repository yet; this section only reserves
-  the name so the two variants are not confused.
+* `yalelink-web-bridge` (`web-bridge/`) **now exists** — a separate web app
+  that drives `yale_server.py` over HTTPS/Tailscale from any phone browser. It
+  has its own README at [`../web-bridge/README.md`](../web-bridge/README.md).
 
 ## Development
 

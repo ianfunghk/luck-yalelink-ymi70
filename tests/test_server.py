@@ -7,6 +7,7 @@ forms, but neither form carried the token, so every browser click returned 401.
 from __future__ import annotations
 
 import importlib
+import json
 import socket
 import threading
 import time
@@ -83,12 +84,31 @@ def server(tmp_path_factory):
             os.environ[k] = v
 
 
-def _get(url: str) -> tuple[int, str]:
+def _get(url: str, headers: dict | None = None) -> tuple[int, str]:
     try:
-        with urllib.request.urlopen(url, timeout=5) as r:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers or {}), timeout=5) as r:
             return r.status, r.read().decode()
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode()
+
+
+def _get_headers(url: str, headers: dict | None = None) -> tuple[int, str, dict[str, str]]:
+    req = urllib.request.Request(url, headers=headers or {})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.status, r.read().decode(), {k.lower(): v for k, v in r.headers.items()}
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode(), {k.lower(): v for k, v in e.headers.items()}
+
+
+def _options(url: str, headers: dict | None = None) -> tuple[int, dict[str, str]]:
+    """``OPTIONS`` is not in ``urllib``'s default method list, so use a low-level request."""
+    req = urllib.request.Request(url, headers=headers or {}, method="OPTIONS")
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.status, {k.lower(): v for k, v in r.headers.items()}
+    except urllib.error.HTTPError as e:
+        return e.code, {k.lower(): v for k, v in e.headers.items()}
 
 
 def _post(url: str, data: str = "", headers: dict | None = None) -> tuple[int, str]:
@@ -249,3 +269,88 @@ def test_ble_wait_is_bounded(server):
     assert ok is False
     assert status == 504
     assert "still busy" in msg
+
+
+# --------------------------------------------------------------------------
+# JSON API (web-bridge) — dry-run, so these only pin the HTTP contract.
+# The BLE behaviour behind it is covered by tests/test_server_api.py.
+# --------------------------------------------------------------------------
+AUTH = {"Authorization": "Bearer test-token-123"}
+
+
+def test_api_health_needs_no_token(server):
+    status, body = _get(f"{server}/api/health")
+    assert status == 200
+    data = json.loads(body)
+    assert data["ok"] is True
+    assert data["server"] == "yalelink-bridge"
+    assert data["key_mode"] == "server"
+    assert "token" not in body.lower()
+
+
+def test_api_status_requires_the_bearer_header(server):
+    status, body = _get(f"{server}/api/status")
+    assert status == 401
+    assert json.loads(body)["ok"] is False
+
+
+def test_api_rejects_a_form_token(server):
+    """The JSON API is header-only; the form/hidden-field path is not for it."""
+    status, body = _post(f"{server}/api/unlock", "token=test-token-123")
+    assert status == 401
+
+
+def test_api_rejects_the_token_in_the_query_string(server):
+    """The JSON API is header-only: a token in a URL would end up in history/logs."""
+    status, _ = _get(f"{server}/api/status?token=test-token-123")
+    assert status == 401
+
+
+def test_api_status_in_dry_run(server):
+    status, body = _get(f"{server}/api/status", AUTH)
+    assert status == 200
+    data = json.loads(body)
+    assert data == {"ok": True, "locked": None, "dry_run": True}
+
+
+def test_api_unlock_and_lock_in_dry_run(server):
+    time.sleep(1.1)  # clear the rate window an earlier test may have used
+    status, body = _post(f"{server}/api/unlock", "", AUTH)
+    assert status == 200
+    assert json.loads(body) == {"ok": True, "locked": False, "dry_run": True}
+    # ``lock`` shares the limiter with unlock, so an immediate second call is 429.
+    status, body = _post(f"{server}/api/lock", "", AUTH)
+    assert status == 429
+    data = json.loads(body)
+    assert data["ok"] is False
+    assert "rate limited" in data["error"]
+    time.sleep(1.1)
+    status, body = _post(f"{server}/api/lock", "", AUTH)
+    assert status == 200
+    assert json.loads(body) == {"ok": True, "locked": True, "dry_run": True}
+
+
+def test_api_unlock_requires_the_bearer_header(server):
+    status, body = _post(f"{server}/api/unlock")
+    assert status == 401
+    assert json.loads(body)["ok"] is False
+
+
+def test_api_rejects_an_oversized_body(server):
+    status, body = _post(f"{server}/api/unlock", "x" * (64 * 1024 + 1), AUTH)
+    assert status == 413
+    assert json.loads(body)["ok"] is False
+
+
+def test_api_responses_are_json_and_not_cached(server):
+    status, body, headers = _get_headers(f"{server}/api/health")
+    assert headers["content-type"].startswith("application/json")
+    assert headers["cache-control"] == "no-store"
+    assert headers["x-content-type-options"] == "nosniff"
+
+
+def test_api_health_does_not_echo_a_token(server):
+    """A bearer token on the public health route must not be reflected anywhere."""
+    status, body = _get(f"{server}/api/health", AUTH)
+    assert status == 200
+    assert "test-token-123" not in body

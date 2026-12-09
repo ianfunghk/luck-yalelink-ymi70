@@ -13,6 +13,7 @@
 | YMI70 門鎖 | 內置藍牙模組，`scan` 會見到 `iRe_PK` |
 | 門鎖註冊掣 | 步驟 3 要用（實體掣，喺門鎖機身） |
 | 桌面電腦（macOS／Windows／Linux）+ Chrome 或 Edge | 可選：用 `web-direct/` 網頁 app（`yalelink-web-direct`）直接經藍牙開門（步驟 6）。唔需要 Mac 長期開機，但要先用電腦 build。**Android 12 或更新版本用唔到**（門鎖唔會喺瀏覽器嘅裝置選擇器出現，詳見步驟 6） |
+| 任何手機瀏覽器（iOS Safari、Android Chrome）| 可選：用 `web-bridge/` 網頁 app（`yalelink-web-bridge`）經步驟 5 嘅 server 開門（步驟 7）。Android 12+ 一樣用得。 |
 
 第一次由 terminal 行 BLE 指令，macOS 可能會彈藍牙權限提示，撳 **允許**。
 
@@ -158,6 +159,18 @@ export YALELINK_TOKEN="$(python3 -c 'import secrets;print(secrets.token_urlsafe(
 
 ### 5.2 先以 dry-run 試行
 
+設定可以寫入 `.env`（推薦，唔使每次 export）：
+
+```bash
+cp .env.example .env
+nano .env         # 填 YALELINK_TOKEN、YALELINK_ADDRESS、YALELINK_DIALECT=secure、YALELINK_DRY_RUN=1
+./.venv/bin/python yale_server.py  # http://127.0.0.1:8787
+```
+
+已經 export 咗嘅環境變數會**蓋過** `.env`，所以用 launchd 嘅設定照樣有效。
+
+或者用環境變數：
+
 ```bash
 export YALELINK_DIALECT=secure
 export YALELINK_DRY_RUN=1        # 1 = 只記 log，唔會真係解鎖
@@ -206,12 +219,18 @@ launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.yalelink.server.plist
 | `POST /guest` | 是 | `ttl=<分鐘>&label=<誰>` → 一次性連結 `/g/<code>` |
 | `GET /g/<code>` | 否 | 賓客開連結即解鎖 |
 | `GET /status` | 是 | 最近 50 個事件（audit log） |
+| `GET /api/health` | **否** | bridge app「測試連線」用：`{"ok":true,"server":"yalelink-bridge","version":1,"key_mode":"server"}` |
+| `GET /api/status` | 是（只接受 Bearer header） | 門鎖狀態 `{"ok":true,"locked":true/false}` |
+| `POST /api/unlock` | 是（只接受 Bearer header） | 解鎖，回 `{"ok":true,"locked":false}` |
+| `POST /api/lock` | 是（只接受 Bearer header） | 上鎖，回 `{"ok":true,"locked":true}` |
+
+> `/api/*` 唔接受 `?token=`，token 只可以放喺 `Authorization: Bearer` header。
 
 ## 步驟 6：用網頁 app（`web-direct/`，`yalelink-web-direct`）開門
 
 前面步驟 1–5 嘅路徑要一部 Mac 長期擺喺門鎖附近。如果唔想咁做，可以用 `web-direct/` 入面嘅網頁 app：佢同一個 `secure` 協定，但改為由**電腦瀏覽器直接**經藍牙同門鎖講嘢，唔需要 Python、唔需要 server、唔需要帳戶。安裝咗之後由桌面撳一下就開到門。
 
-> **Android 12 或更新版本用唔到呢個網頁 app。** 由 Android 12 開始，Chrome 宣告 `BLUETOOTH_SCAN` 權限時帶 `neverForLocation` 旗標，Android 會將符合 iBeacon／Eddystone 黑名單嘅廣告過濾走 —— 門鎖（`iRe_PK…`）嘅廣告正正被呢個過濾器捉到，所以門鎖**永遠唔會出現喺瀏覽器嘅裝置選擇器**，即使佢喺手機藍牙設定同 nRF Connect 入面都見到。網頁冇辦法繞過呢個限制（Chromium issue [1296054](https://crbug.com/1296054) / [1324831](https://crbug.com/1324831)）。如果要用 Android 12+ 手機開門，請用步驟 5 嘅遠端解鎖 server（Mac／PC 長期擺喺門鎖附近）；另一個專為此而設嘅 *bridge* 版本計劃中。
+> **Android 12 或更新版本用唔到呢個網頁 app。** 由 Android 12 開始，Chrome 宣告 `BLUETOOTH_SCAN` 權限時帶 `neverForLocation` 旗標，Android 會將符合 iBeacon／Eddystone 黑名單嘅廣告過濾走 —— 門鎖（`iRe_PK…`）嘅廣告正正被呢個過濾器捉到，所以門鎖**永遠唔會出現喺瀏覽器嘅裝置選擇器**，即使佢喺手機藍牙設定同 nRF Connect 入面都見到。網頁冇辦法繞過呢個限制（Chromium issue [1296054](https://crbug.com/1296054) / [1324831](https://crbug.com/1324831)）。如果要用 Android 12+ 手機開門，請用步驟 5 嘅遠端解鎖 server（Mac／PC 長期擺喺門鎖附近）配搭步驟 7 嘅 bridge 網頁 app。
 >
 > 網頁 app 同「步驟 5 遠端解鎖 server」係兩樣嘢：server 係部機留喺門鎖旁邊幫你轉發請求；網頁 app 係客戶端本身擺咗喺你用緊嗰部電腦上面。兩樣可以並存，但**唔好同時**用網頁 app 同另一部裝置駁去門鎖 —— 門鎖一次只接受一個 client。
 
@@ -284,6 +303,55 @@ npx vite preview --host 127.0.0.1      # http://127.0.0.1:4173
 
 > 同 Python 嗰條路嘅分別：金鑰唔係存喺 `~/.config/yalelink/`，而係存喺瀏覽器嘅 IndexedDB。兩邊嘅 `SKr` 可以一樣（用 Import），但請唔好將 `SKr`、電話地址或者 `-v` log 貼上網。
 
+## 步驟 7：用手機經 bridge 開門（`web-bridge/`，`yalelink-web-bridge`）
+
+步驟 5 嘅 server 已經可以俾賓客開門，但你自己每次都要開 `?token=` 嘅頁面。`web-bridge/` 係一個**手機用**嘅網頁 app：你填一次 server 位址同 token，之後一撳就開門。佢**唔會**自己同門鎖講藍牙 —— 佢只係將指令經網絡傳俾步驟 5 嘅 server，由 Mac／PC 做 Bluetooth。所以 iOS Safari、Android 12+ 都用得（冇 Web Bluetooth 都得）。
+
+> **前提：** 步驟 5 嘅 server 已經起好（`YALELINK_KEY_MODE=server`，即預設）。金鑰 SKr 全程留喺 Mac／PC，手機只會持有 token。
+
+### 7.1 喺電腦 build
+
+```bash
+cd web-bridge
+npm install
+npm run build          # 型別檢查 + PWA build → web-bridge/dist/
+npx vite preview --host 127.0.0.1 --port 4173   # 本機試：http://127.0.0.1:4173
+```
+
+### 7.2 允許此頁面呼叫 server（CORS）
+
+瀏覽器只會俾「白名單入面嘅 origin」呼叫你嘅 server。喺 `.env` 加呢一行，然後重新啟動 server：
+
+```
+YALELINK_API_CORS_ORIGINS=http://127.0.0.1:4173
+```
+
+正式用時換成你 hosting 嘅 HTTPS origin（例如 `https://you.github.io`），多個用逗號分隔。留空 = 冇任何瀏覽器頁面可以呼叫（最安全嘅預設）。`*` 唔接受。
+
+### 7.3 喺手機設定
+
+1. 用手機瀏覽器開 app 嘅 URL（本機試就 `http://127.0.0.1:4173`；正式要 HTTPS）。
+2. 撳 **設定 / Settings**。
+3. **Bridge endpoint** 填 server 位址，例如 `https://mac.tail1234.ts.net:8787`（冇 `https://` 佢會自動補；`localhost`／`127.0.0.1` 會自動補 `http://`）。
+4. **Token** 貼上 `.env` 嘅 `YALELINK_TOKEN`。
+5. 撳 **測試連線 / Test connection**。見到「已連線：yalelink-bridge v1，key 模式 server」就代表 URL 同 CORS 都正確。
+6. 撳 **儲存 / Save**，然後 **返回 / Back**。
+7. 主頁會見到 **解鎖 / Unlock** 同 **上鎖 / Lock** 兩個大掣。撳一下，狀態列會顯示「解鎖中…」→「已解鎖」。server 係 dry-run 時會多一句「Server 而家係 dry-run」。
+8. 瀏覽器選單 → **加入主畫面 / Add to Home Screen**，以後一撳圖示就開到，離線都開到 app（API 呼叫仍需網絡）。
+
+> **Token 等於門鎖匙。** 佢以明文存喺手機瀏覽器嘅 `localStorage`。任何人解鎖到你部手機就可以開門。共用電話請用 **忘記此裝置上嘅 endpoint 同 token**；token 外洩請喺 server 重新產生。
+
+### 7.4 睇唔到「已連線」？
+
+| 訊息 | 原因 | 處理 |
+|---|---|---|
+| 呢個位址有回應，但佢唔係 yalelink bridge | URL 去咗第二個網站 | 檢查 endpoint |
+| 連唔到 bridge | 位址錯、server 未起、Tailscale 未連 | 核對 `YALELINK_BIND` 同 port |
+| 被瀏覽器攔截（CORS） | server 有回應但冇允許此 origin | 將 app 嘅 origin 加到 `YALELINK_API_CORS_ORIGINS`，重啟 server |
+| Token 錯誤 | token 唔夾 | 核對 `YALELINK_TOKEN` |
+| 太密 —— 請等 N 秒 | rate limit | 等 N 秒再撳 |
+| 門鎖冇回應 | BLE 連不到門鎖 | Mac／PC 是否喺藍牙範圍？門鎖醒咗未？ |
+
 ## 常見問題
 
 ### 掃唔到門鎖
@@ -319,6 +387,10 @@ npx vite preview --host 127.0.0.1      # http://127.0.0.1:4173
 ### Server 回 401 Unauthorized
 
 * Token 錯。確認 browser URL 嘅 `?token=` 或者 `YALELINK_TOKEN` 同啟動時用嘅一樣。
+
+### bridge app「測試連線」失敗
+
+* 見步驟 7.4 嘅對照表。
 
 ### 網頁 app 開唔到／連唔到門鎖（步驟 6）
 
