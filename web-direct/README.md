@@ -101,6 +101,13 @@ Mac/PC left within Bluetooth range — and drive it from the phone with
 
 ## Install and run
 
+**Already hosted.** This app is built and published by GitHub Actions on every
+push to `main`: **<https://ianfunghk.github.io/luck-yalelink-ymi70/web-direct/>**.
+Open it in desktop Chrome or Edge and continue at *Install* below — no Node.js,
+no build.
+
+**Build it yourself:**
+
 ```bash
 cd web-direct
 npm install
@@ -109,8 +116,9 @@ npm run build
 npx vite preview --host 127.0.0.1
 ```
 
-Open `http://127.0.0.1:4173` (or your HTTPS URL) and choose **Install** from the
-browser menu so the app appears on the desktop / launcher and starts offline.
+Open the hosted URL, `http://127.0.0.1:4173` or your own HTTPS URL, and choose
+**Install** from the browser menu so the app appears on the desktop / launcher
+and starts offline.
 The service worker pre-caches the whole app shell; nothing is downloaded at
 run time.
 

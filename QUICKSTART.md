@@ -12,8 +12,8 @@
 | macOS 藍牙 | System Settings → Bluetooth **On** |
 | YMI70 門鎖 | 內置藍牙模組，`scan` 會見到 `iRe_PK` |
 | 門鎖註冊掣 | 步驟 3 要用（實體掣，喺門鎖機身） |
-| 桌面電腦（macOS／Windows／Linux）+ Chrome 或 Edge | 可選：用 `web-direct/` 網頁 app（`yalelink-web-direct`）直接經藍牙開門（步驟 6）。唔需要 Mac 長期開機，但要先用電腦 build。**Android 12 或更新版本用唔到**（門鎖唔會喺瀏覽器嘅裝置選擇器出現，詳見步驟 6） |
-| 任何手機瀏覽器（iOS Safari、Android Chrome）| 可選：用 `web-bridge/` 網頁 app（`yalelink-web-bridge`）經步驟 5 嘅 server 開門（步驟 7）。Android 12+ 一樣用得。 |
+| 桌面電腦（macOS／Windows／Linux）+ Chrome 或 Edge | 可選：用 `web-direct/` 網頁 app（`yalelink-web-direct`）直接經藍牙開門（步驟 6）。唔需要 Mac 長期開機；已經 host 咗喺 GitHub Pages，唔使自己 build。**Android 12 或更新版本用唔到**（門鎖唔會喺瀏覽器嘅裝置選擇器出現，詳見步驟 6） |
+| 任何手機瀏覽器（iOS Safari、Android Chrome）| 可選：用 `web-bridge/` 網頁 app（`yalelink-web-bridge`）經步驟 5 嘅 server 開門（步驟 7）。Android 12+ 一樣用得。已經 host 咗喺 GitHub Pages，唔使自己 build。 |
 
 第一次由 terminal 行 BLE 指令，macOS 可能會彈藍牙權限提示，撳 **允許**。
 
@@ -234,7 +234,13 @@ launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.yalelink.server.plist
 >
 > 網頁 app 同「步驟 5 遠端解鎖 server」係兩樣嘢：server 係部機留喺門鎖旁邊幫你轉發請求；網頁 app 係客戶端本身擺咗喺你用緊嗰部電腦上面。兩樣可以並存，但**唔好同時**用網頁 app 同另一部裝置駁去門鎖 —— 門鎖一次只接受一個 client。
 
-### 6.1 喺電腦 build
+### 6.1 打開 app（已經 host 咗）或者自己 build
+
+**唔使 build 嘅方法：** GitHub Actions 會喺每次 push 到 `main` 時自動 build 同發佈呢個 app。直接用電腦嘅 Chrome／Edge 開：
+
+**<https://ianfunghk.github.io/luck-yalelink-ymi70/web-direct/>**
+
+開得咗就直接跳去 6.3 安裝。想自己 host（例如離線 USB、自己嘅 Tailscale）先要先 build：
 
 `web-direct/dist/` 係 build 產物，**唔喺 git repo 入面**（已經寫入 `.gitignore`），所以一定要自己 build：
 
@@ -309,7 +315,13 @@ npx vite preview --host 127.0.0.1      # http://127.0.0.1:4173
 
 > **前提：** 步驟 5 嘅 server 已經起好（`YALELINK_KEY_MODE=server`，即預設）。金鑰 SKr 全程留喺 Mac／PC，手機只會持有 token。
 
-### 7.1 喺電腦 build
+### 7.1 打開 app（已經 host 咗）或者自己 build
+
+**唔使 build 嘅方法：** GitHub Actions 會喺每次 push 到 `main` 時自動 build 同發佈呢個 app。用手機瀏覽器開：
+
+**<https://ianfunghk.github.io/luck-yalelink-ymi70/web-bridge/>**
+
+之後去 7.2，喺 server 嘅 `.env` 允許呢個 origin。想自己 host 先要先 build：
 
 ```bash
 cd web-bridge
@@ -326,7 +338,13 @@ npx vite preview --host 127.0.0.1 --port 4173   # 本機試：http://127.0.0.1:4
 YALELINK_API_CORS_ORIGINS=http://127.0.0.1:4173
 ```
 
-正式用時換成你 hosting 嘅 HTTPS origin（例如 `https://you.github.io`），多個用逗號分隔。留空 = 冇任何瀏覽器頁面可以呼叫（最安全嘅預設）。`*` 唔接受。
+正式用時換成你 hosting 嘅 HTTPS origin。用 GitHub Pages 嗰份（`https://ianfunghk.github.io/luck-yalelink-ymi70/web-bridge/`）就填 origin，多個用逗號分隔：
+
+```
+YALELINK_API_CORS_ORIGINS=https://ianfunghk.github.io
+```
+
+自己 host 就換成相應嘅 origin（例如 `https://you.github.io`）。留空 = 冇任何瀏覽器頁面可以呼叫（最安全嘅預設）。`*` 唔接受。
 
 ### 7.3 喺手機設定
 

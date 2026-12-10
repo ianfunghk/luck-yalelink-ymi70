@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **GitHub Pages deployment** (`.github/workflows/pages.yml`) — on every push to
+  `main`, GitHub Actions builds both web apps and publishes them, so neither
+  has to be built by hand any more: the landing page at
+  `https://ianfunghk.github.io/luck-yalelink-ymi70/`,
+  `yalelink-web-direct` at `…/web-direct/` and `yalelink-web-bridge` at
+  `…/web-bridge/`. `dist/` stays out of the repository; the workflow runs the
+  Vitest suites before publishing and stages the two build outputs under their
+  folder names. To use the hosted bridge app, the server's
+  `YALELINK_API_CORS_ORIGINS` must include `https://ianfunghk.github.io`.
 - **`yalelink-web-bridge` (`web-bridge/`)** — an installable web app (PWA) for
   **any phone browser** (iOS Safari, Android Chrome incl. 12+, desktop) that
   unlocks, locks and reads the status of a lock **through `yale_server.py`**

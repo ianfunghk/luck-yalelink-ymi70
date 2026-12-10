@@ -16,6 +16,8 @@ directly over Bluetooth Low Energy — no vendor cloud, no account.
 
 **只想盡快開始？** 睇 [QUICKSTART.md](QUICKSTART.md)（繁體中文逐步指令指南，YMI70 內置藍牙）。
 
+**網頁 app（唔使 build）**：<https://ianfunghk.github.io/luck-yalelink-ymi70/> — 由 GitHub Actions 自動 build 同發佈兩個網頁 app（`web-direct/` 桌面直接經藍牙、`web-bridge/` 手機經你自己嘅 bridge）。
+
 ## Status at a glance
 
 | Capability | State |
@@ -343,7 +345,14 @@ Full details (privacy, non-goals, development) are in [direct/README.md](direct/
 * The build step needs Node.js and npm on a computer; the phone only needs the
   browser.
 
-**Build and serve**
+**Try it — already hosted**
+
+The app is built and published by GitHub Actions on every push to `main`:
+**<https://ianfunghk.github.io/luck-yalelink-ymi70/web-direct/>**. Open that URL
+in desktop Chrome or Edge and continue at *Install it on the computer* below —
+no Node.js, no build.
+
+**Build and serve it yourself**
 
 `web-direct/dist/` is a build artefact and is deliberately not in the repository, so
 build it yourself first:
@@ -427,7 +436,20 @@ browser and a network path to the bridge.
   browser will otherwise refuse the call; the app shows the exact line to add).
 * The build step needs Node.js and npm; the phone only needs the browser.
 
-**Build and serve**
+**Try it — already hosted**
+
+`yalelink-web-bridge` is built and published by GitHub Actions on every push to
+`main`: **<https://ianfunghk.github.io/luck-yalelink-ymi70/web-bridge/>**. To
+use the hosted copy, put its origin in the server's `.env`:
+
+```
+YALELINK_API_CORS_ORIGINS=https://ianfunghk.github.io
+```
+
+restart the server, open the app → **Settings** → endpoint + token → **Test
+connection** → **Save** → **Install**.
+
+**Build and serve it yourself**
 
 ```bash
 cd web-bridge

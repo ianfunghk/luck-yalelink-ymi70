@@ -147,10 +147,13 @@ describe("lockStatus / unlock / lock", () => {
         }),
       ),
     );
-    const pending = unlock(EP, TOKEN);
+    // Attach the assertion *before* the abort timer runs: a rejection that is
+    // only handled a tick later is reported by Vitest as an unhandled error,
+    // which fails the whole run even though every test passed.
+    const outcome = expect(unlock(EP, TOKEN)).rejects.toMatchObject({ kind: "timeout" });
     // Let the request start, then run the abort timer.
     await vi.advanceTimersByTimeAsync(0);
     await vi.advanceTimersByTimeAsync(250_000);
-    await expect(pending).rejects.toMatchObject({ kind: "timeout" });
+    await outcome;
   });
 });

@@ -1,0 +1,102 @@
+name: pages
+
+# Publish the two web apps to GitHub Pages:
+#
+#   https://<user>.github.io/<repo>/               landing page      (site/)
+#   https://<user>.github.io/<repo>/web-direct/    yalelink-web-direct
+#   https://<user>.github.io/<repo>/web-bridge/    yalelink-web-bridge
+#
+# Both apps build with relative paths (Vite ``base: "./"``, hash routing, a
+# service worker registered at scope ``./``), so each one runs from its
+# sub-path without a rebuild.  ``dist/`` is git-ignored on purpose: it is built
+# here on every deploy, which keeps the service worker's precache list in step
+# with the hashed asset names.
+#
+# One-time setting: Settings -> Pages -> Build and deployment -> Source must be
+# "GitHub Actions" (not "Deploy from a branch"), or the deploy job fails with
+# "Get recent pages deployment failed".
+on:
+  push:
+    branches: [main]
+    paths:
+      - "web-direct/**"
+      - "web-bridge/**"
+      - "site/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+# Least privilege.  ``contents: read`` is for the checkout; ``pages: write`` and
+# ``id-token: write`` are what actions/deploy-pages needs.
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Only one deployment at a time: a second one would cancel the first mid-upload.
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            web-direct/package-lock.json
+            web-bridge/package-lock.json
+
+      # ``npm ci`` fails instead of guessing when package.json and the lockfile
+      # disagree, so a deploy can never silently depend on a newer release.
+      - name: Build yalelink-web-direct
+        working-directory: web-direct
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Build yalelink-web-bridge
+        working-directory: web-bridge
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      # actions/upload-pages-artifact archives the *contents* of ``path:`` at
+      # the site root, so the folder names here become the URL paths.
+      - name: Stage site (landing page + web-direct/ + web-bridge/)
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/pages"
+          mkdir -p "$out/web-direct" "$out/web-bridge"
+          cp -R web-direct/dist/. "$out/web-direct/"
+          cp -R web-bridge/dist/. "$out/web-bridge/"
+          cp -R site/. "$out/"
+          # Pages would otherwise run Jekyll, which ignores files starting with
+          # "_" and adds a build step that nothing here needs.
+          touch "$out/.nojekyll"
+          echo "--- staged site ---"
+          find "$out" -maxdepth 2 | sort
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/pages
+          # Keep the .nojekyll marker: dot-files are dropped unless this is set.
+          include-hidden-files: true
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

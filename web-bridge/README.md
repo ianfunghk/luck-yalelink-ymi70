@@ -98,6 +98,13 @@ See the repository `README.md` → *Remote unlock* for HTTPS / Tailscale / launc
 
 ### 2. Build and host this app
 
+**Already hosted.** This app is built and published by GitHub Actions on every
+push to `main`: **<https://ianfunghk.github.io/luck-yalelink-ymi70/web-bridge/>**.
+To use the hosted copy, set `YALELINK_API_CORS_ORIGINS=https://ianfunghk.github.io`
+on the server, restart it, and skip to step 3.
+
+**Build it yourself:**
+
 ```bash
 cd web-bridge
 npm install
