@@ -326,11 +326,11 @@ requests to the lock; this one puts the client on the computer you are using.
 > **Android 12+ is not supported.** On Android 12 and newer, Chrome's Bluetooth
 > scan filters the lock's advertisement out, so `iRe_PK…` never appears in the
 > device chooser. This is an OS/browser limitation a web page cannot bypass
-> (see [direct/README.md](direct/README.md#platform-support)). Use the remote-unlock
-> server with a Mac/PC within range instead — from a phone, through the
-> *bridge* web app in the next section.
+> (see [web-direct/README.md](web-direct/README.md#platform-support)). Use the
+> remote-unlock server with a Mac/PC within range instead — from a phone,
+> through the *bridge* web app in the next section.
 
-Full details (privacy, non-goals, development) are in [direct/README.md](direct/README.md).
+Full details (privacy, non-goals, development) are in [web-direct/README.md](web-direct/README.md).
 
 **Requirements**
 
