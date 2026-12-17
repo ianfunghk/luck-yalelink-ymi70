@@ -772,10 +772,10 @@ class YaleSecureClient:
                     plain.append(d.update(block) + d.finalize())
             except Exception:  # noqa: BLE001
                 continue
-            if all(_valid(p) for p in plain):
+            if all(_valid(plain_block) for plain_block in plain):
                 log.warning("DIAG  *** %s DECRYPTS ALL ***  key=%s", name, key.hex())
-                for p in plain:
-                    log.warning("DIAG      -> %s", p.hex().upper())
+                for plain_block in plain:
+                    log.warning("DIAG      -> %s", plain_block.hex().upper())
 
     def _log_session_keys(self, lock_pub: bytes) -> None:
         """Emit the post-ECDH DIAG line.
